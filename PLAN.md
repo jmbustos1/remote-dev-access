@@ -260,6 +260,59 @@ Piezas:
   obtiene su token y envía su llave pública SSH al PC.
 - Logs del agente en `journalctl`; opcional: enviar últimos logs del PC a la APK para debug.
 
+### Fase 8 — Producto: inscripción simple, panel, ayuda remota y app de escritorio
+> Motivo (2026-11-29): sumar un PC hoy son ~12 pasos con tres traspasos manuales (token, llaves,
+> compilar). Para un producto: **un comando y un clic**, sin depender del celular. Análisis de
+> negocio en Notion ("Producto: cómo escalarlo").
+
+**8a. Inscripción con código** (flujo de autorización de dispositivos, RFC 8628, como `gh auth login`):
+- `rda login` en el PC nuevo pide a la señalización un código corto de un solo uso (vence en
+  10 min) y muestra un enlace. Se aprueba desde **cualquier** lugar con sesión: el navegador del
+  mismo PC (panel web), otro PC ya inscrito (`rda approve K7M-42Q`) o el celular.
+- La señalización crea el dispositivo y entrega el token **directo al agente que espera**: nadie
+  lo copia. En el mismo paso, el PC recibe quién puede entrar, y los clientes reciben la huella
+  del PC por un canal autenticado (sin confiar a ciegas la primera vez).
+- Contra el robo del código: las dos pantallas muestran el nombre del PC y emojis derivados de su llave.
+
+**8b. Binarios publicados + `install.sh`** (GitHub Releases con goreleaser): sin Go, git ni make.
+En Windows, un script que además configure WSL con el modo mirrored (después, agente nativo).
+
+**8c. Panel web y cuentas:** todo cuelga de una cuenta (inicio de sesión con Google o GitHub).
+El panel solo administra (PCs, en línea, accesos, revocar, historial); las terminales siguen
+P2P y el panel nunca ve su contenido. S3 + CloudFront + API Gateway + Lambda + la DynamoDB de hoy.
+
+**8d. Accesos con certificados SSH** en vez de `authorized_keys` en cada PC: la cuenta firma la
+llave de cada cliente autorizado y los PCs confían solo en la llave de la cuenta.
+- Primero, llave de firma en el servidor (AWS KMS: no sale del servicio). Simple, pero quien
+  controle el panel podría dar accesos.
+- Después, un "candado de dueño" opcional: los accesos los firma un aparato del dueño y ni el
+  panel puede darlos (como el *tailnet lock* de Tailscale).
+
+**8e. Dos modos de uso:**
+
+| | Mis equipos | Sesión de ayuda (soporte o diseño en conjunto) |
+|---|---|---|
+| Dueño del PC | yo | otra persona |
+| Acceso | permanente entre mis PCs | atendido: solo mientras el dueño tenga el agente encendido |
+| Lo inicia | yo | el otro: abre la app y comparte un código o enlace |
+| El dueño | — | ve la sesión en vivo, la corta cuando quiere (apaga el agente) y revoca el acceso cuando decida |
+
+Sin vencimiento automático: el dueño ya controla cuándo hay acceso (encender o apagar su agente)
+y hasta cuándo (revocar), así que un acceso que caduca solo no agrega valor (decisión del 2026-11-29).
+Variantes de la sesión de ayuda: **control** (yo escribo, él mira), **en conjunto** (los dos
+escriben en el mismo tmux) y **solo mirar** (`tmux attach -r`). Ejemplo: ayudar a alguien no técnico a configurar su PC.
+
+**8f. Arranque sin terminal**, por escalones:
+1. El agente lee solo `~/.config/rda/agent.env` → basta `./rda-agent` (sin `set -a; . …`).
+2. `rda up` / `rda down` / `rda status`: en segundo plano; estado y quién está conectado.
+3. **App de escritorio** (Wails: Go + interfaz HTML; el agente vive dentro de la app): interruptor
+   "Acceso remoto", estado y quién está conectado, "Ver sesión" (xterm.js, como la APK) y
+   "Agregar este PC". Linux, macOS y Windows (al principio, el agente dentro de WSL). Sin aviso de
+   "X quiere entrar: Permitir / Rechazar" por ahora: el interruptor ya es el consentimiento.
+4. Más adelante: ícono en la barra de menú (como Tailscale). Por ahora no.
+
+**Orden propuesto:** 8f.1 → `rda approve` (8a sin web) → 8b → 8f.2–3 → 8c → 8d → 8e (cuentas distintas).
+
 **Orden:** 0 → 1 → APK mínima → 2 → 2b → 3 → 4 (hechas). Ahora, fase 5 en este orden:
 **5f (arranque automático) → 5d (camino iterativo; código hecho el 11/11, falta la prueba real) → validar en uso real → 5e (relay)**, y después 7.
 El relay va al final a propósito: primero conocer el producto con los caminos directos.
