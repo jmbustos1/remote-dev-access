@@ -38,6 +38,7 @@ func main() {
 	hostKeyPath := flag.String("host-key", filepath.Join(cfgDir, "host_ed25519"), "llave SSH de este PC (se genera si no existe)")
 	authKeys := flag.String("authorized-keys", filepath.Join(cfgDir, "authorized_keys"), "llaves públicas autorizadas")
 	authorize := flag.String("authorize", "", "agrega esta llave pública (\"ssh-ed25519 AAAA… nombre\") a -authorized-keys y sale")
+	tmuxSocket := flag.String("tmux-socket", "rda", "servidor de tmux de rda (tmux -L <nombre>), aparte del tmux del usuario")
 	tmuxSession := flag.String("tmux", "rda", "sesión de tmux para clientes que no eligen una (el celular); rda ssh usa la de su nombre")
 	showVersion := flag.Bool("version", false, "imprime la versión y sale")
 	verbose := flag.Bool("v", false, "logs detallados (nivel debug)")
@@ -96,6 +97,17 @@ func main() {
 		os.Exit(2)
 	}
 	sshserver.DefaultSession = *tmuxSession
+	if !sshserver.ValidSession(*tmuxSocket) {
+		fmt.Fprintln(os.Stderr, "-tmux-socket: solo letras, números, '-' y '_'")
+		os.Exit(2)
+	}
+	sshserver.TmuxSocket = *tmuxSocket
+	tmuxVersion, err := sshserver.SetupTmux(cfgDir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tmux:", err)
+		os.Exit(1)
+	}
+	log.Info("tmux de rda listo", "version", tmuxVersion, "servidor", "tmux -L "+*tmuxSocket, "config", sshserver.TmuxConf)
 	ssh := sshserver.New(sshserver.Config{HostKey: hostKey, AuthorizedKeysFile: *authKeys})
 
 	ctx, cancel := context.WithCancel(context.Background())

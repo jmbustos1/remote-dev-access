@@ -104,7 +104,9 @@ Cada fase termina en algo probable por sí solo.
   el puerto 22; solo se llega por el canal P2P. Solo llave pública
   (`~/.config/rda/authorized_keys`, se autoriza con `rda-agent -authorize '<llave>'`).
   Llave del PC en `~/.config/rda/host_ed25519`; el celular la recuerda (TOFU).
-- La shell es `tmux new-session -A -s rda`: al cortarse la conexión, tmux sigue vivo.
+- La shell es `tmux new-session -A -s rda`: al cortarse la conexión, tmux sigue vivo. Desde el
+  2026-11-29, en un servidor de tmux propio (`rda-tmux -L rda -f ~/.config/rda/tmux.conf …`),
+  aparte del tmux del usuario.
 - APK: xterm.js en un WebView + barra de teclas (Esc, Tab, Ctrl, flechas, ^B…).
   La llave SSH se genera en el celular (privada cifrada con el Keystore).
 - CLI: `rda keygen` y `rda ssh <pc> [comando]` (probado en local: pty + tmux OK).

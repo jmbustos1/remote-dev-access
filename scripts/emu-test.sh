@@ -3,7 +3,7 @@
 #
 # Levanta un AVD en modo SOLO LECTURA (-read-only: nada de lo que pase queda
 # guardado en el AVD), una señalización local, un agente de prueba (pc-test, con
-# su propio authorized_keys y la sesión de tmux "rda-test"), instala la APK y la
+# su propio authorized_keys y la sesión "rda-test" en su propio servidor de tmux: tmux -L rda-test), instala la APK y la
 # configura sola buscando los botones por su texto en la pantalla.
 #
 # Uso:
@@ -66,7 +66,7 @@ stop_local() {
   for p in $(pgrep -x rda-agent || true) $(pgrep -x rda || true); do
     tr '\0' ' ' < /proc/"$p"/cmdline | grep -qE ":$SIG_PORT|signal-local -listen :$SIG_PORT" && kill "$p" || true
   done
-  tmux kill-session -t rda-test 2>/dev/null || true
+  tmux -L rda-test kill-server 2>/dev/null || true # servidor de tmux propio de la prueba
 }
 
 cmd_up() {
@@ -93,7 +93,7 @@ cmd_up() {
     -device pc-test:pc:t1 -device cel-test:phone:t2 > "$DIR/signal.log" 2>&1 &
   sleep 0.5
   nohup "$ROOT/bin/rda-agent" -url "ws://127.0.0.1:$SIG_PORT" -device pc-test -token t1 -upnp=false \
-    -authorized-keys "$DIR/authorized_keys" -tmux rda-test > "$DIR/agent.log" 2>&1 &
+    -authorized-keys "$DIR/authorized_keys" -tmux rda-test -tmux-socket rda-test > "$DIR/agent.log" 2>&1 &
 
   log "instalando $(basename "$apk") (desde cero: el AVD es de solo lectura)"
   ADB uninstall "$PKG" >/dev/null 2>&1 || true
@@ -143,7 +143,7 @@ cmd_shot() {
 }
 
 cmd_size() {
-  tmux list-clients -t rda-test -F 'tmux ve la terminal de #{client_width}x#{client_height}' 2>/dev/null ||
+  tmux -L rda-test list-clients -t rda-test -F 'tmux ve la terminal de #{client_width}x#{client_height}' 2>/dev/null ||
     echo "no hay cliente en la sesión rda-test (¿terminal cerrada?)"
 }
 

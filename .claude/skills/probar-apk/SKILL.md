@@ -8,7 +8,8 @@ description: Prueba la APK de remote-dev-access en un emulador Android de punta 
 Todo pasa por `scripts/emu-test.sh` (desde la raíz del repo). No toca AWS, ni el
 celular del usuario, ni su agente real: usa señalización local (:8791), un agente
 `pc-test` con su propio `authorized_keys` en `/tmp/rda-emu/` y la sesión de tmux
-`rda-test`.
+`rda-test` en **su propio servidor de tmux** (`tmux -L rda-test …`): nunca en el tmux del
+usuario ni en el de rda (`tmux -L rda`).
 
 ## Flujo
 
@@ -49,11 +50,11 @@ letra, y Ctrl (barra) + c → `^C`.
 ## Probar el scroll táctil
 
 ```
-tmux send-keys -t rda-test 'seq 1 200' Enter          # historial
+tmux -L rda-test send-keys -t rda-test 'seq 1 200' Enter          # historial
 adb -s emulator-5560 shell input swipe 540 700 540 1700 600   # dedo hacia abajo
-tmux display -p -t rda-test '#{pane_in_mode} #{scroll_position}'   # → "1 <n>": modo copia
+tmux -L rda-test display -p -t rda-test '#{pane_in_mode} #{scroll_position}'   # → "1 <n>": modo copia
 adb -s emulator-5560 shell input swipe 540 1700 540 400 400   # dedo hacia arriba (repetir)
-tmux display -p -t rda-test '#{pane_in_mode}'                   # → "0": volvió al final
+tmux -L rda-test display -p -t rda-test '#{pane_in_mode}'                   # → "0": volvió al final
 ```
 Luego un toque simple debe seguir abriendo el teclado (`size` → ~50×25).
 
@@ -70,8 +71,8 @@ quedó vacío.
   en `emulator-5554`, casi sin espacio): el script usa otro AVD en el puerto 5560.
 - El AVD corre con `-read-only`: desinstalar apps ahí (MAKE_SPACE) no afecta al AVD real,
   todo se descarta al apagar. Nunca usar `-wipe-data` sobre AVDs del usuario.
-- `tmux-continuum` del usuario restaura sus sesiones guardadas (p. ej. "trabajo") cuando
-  el servidor de tmux arranca; es esperado, no borrarlas.
+- Las sesiones de prueba viven en `tmux -L rda-test`: nunca usar `tmux` sin `-L` (es el tmux
+  personal del usuario, con sus sesiones como "trabajo") ni `tmux -L rda` (el de rda real).
 - Al reportar al usuario: decir qué se probó en el emulador y qué queda por probar en
   su celular real (Redmi 9 con MIUI: teclado y WebView pueden diferir).
 

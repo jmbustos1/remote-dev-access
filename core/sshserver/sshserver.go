@@ -43,14 +43,6 @@ var DefaultSession = "rda"
 // entrar a la de otro pidiéndola.
 const SessionEnv = "RDA_TMUX"
 
-// TmuxBin es el ejecutable de tmux (los tests lo cambian por echo).
-var TmuxBin = "tmux"
-
-// TmuxCommand engancha (o crea) la sesión de tmux name.
-func TmuxCommand(name string) []string {
-	return []string{TmuxBin, "new-session", "-A", "-s", name}
-}
-
 // ValidSession dice si name es aceptable como nombre de sesión: solo letras,
 // números, '-' y '_' (va como argumento de tmux, nunca por una shell).
 func ValidSession(name string) bool {
@@ -165,8 +157,11 @@ func (s *Server) session(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	start := func(argv []string) error {
 		home, _ := os.UserHomeDir()
 		cmd := exec.Command(argv[0], argv[1:]...)
+		if argv[0] == TmuxBin {
+			cmd.Args[0] = TmuxProcName // ver TmuxProcName: no confundir a tmux-continuum
+		}
 		cmd.Dir = home
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(cleanEnv(os.Environ()), env...)
 		cmd.Env = append(cmd.Env, "TERM="+term, "RDA_SESSION=1")
 		log.Info("ejecutando", "cmd", strings.Join(argv, " "), "pty", size != nil)
 

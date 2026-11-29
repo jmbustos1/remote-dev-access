@@ -94,7 +94,7 @@ func TestSessionPerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "new-session -A -s pc-casa-cli" {
+	if got != "-L rda new-session -A -s pc-casa-cli" {
 		t.Errorf("con sesión pedida: %q", got)
 	}
 
@@ -102,7 +102,7 @@ func TestSessionPerClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != "new-session -A -s rda" {
+	if got != "-L rda new-session -A -s rda" {
 		t.Errorf("sin sesión (celular): %q", got)
 	}
 }
@@ -110,5 +110,18 @@ func TestSessionPerClient(t *testing.T) {
 func TestInvalidSessionRejected(t *testing.T) {
 	if _, err := open(t, sshclient.Options{Session: "x; rm -rf ~"}); err == nil {
 		t.Fatal("debería rechazar un nombre de sesión con caracteres raros")
+	}
+}
+
+// Si el agente se lanzó dentro de un tmux, sus hijos no deben heredar TMUX.
+func TestChildDoesNotInheritTMUX(t *testing.T) {
+	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+	t.Setenv("TMUX_PANE", "%9")
+	got, err := open(t, sshclient.Options{Command: `echo "tmux=${TMUX:-nada} pane=${TMUX_PANE:-nada}"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "tmux=nada pane=nada") {
+		t.Errorf("el comando vio: %q", got)
 	}
 }

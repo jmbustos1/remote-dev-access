@@ -18,6 +18,8 @@ estado y teoría: [README.md](README.md), [PLAN.md](PLAN.md), [docs/nat-traversa
 - Verificar con `make build test`. Si cambia la app Android, probarla con la skill `probar-apk`
   antes de pasar una APK (nunca usar el emulador que el usuario tenga abierto).
 - No borrar sesiones de tmux del usuario (tmux-continuum restaura las suyas, p. ej. `trabajo`).
+  rda usa su propio servidor de tmux (`tmux -L rda`); `tmux` sin `-L` es el personal del usuario,
+  y las pruebas del emulador usan `tmux -L rda-test`.
 
 ## Operar otros PCs por el túnel
 

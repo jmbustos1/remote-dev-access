@@ -100,8 +100,14 @@ rdas() { (set -a; . ~/.config/rda/pc-casa-cli.agent.env; set +a; ~/Documents/per
 - El celular entra a `rda`; `rda ssh` entra a la del nombre de su dispositivo (`pc-casa-cli`, `macbook-cli`).
 - `rda ssh -tmux rda <pc>` entra a la del celular, para retomar algo empezado desde el teléfono.
 - Salir sin cerrar la sesión: `Ctrl+b` y luego `d`.
-- Si el PC se apaga, las sesiones se pierden. En el ThinkPad, tmux-resurrect las restaura al
-  arrancar tmux, pero sin los programas que corrían. Para retomar Claude Code: `claude --continue`.
+- **rda tiene su propio tmux, aparte del tuyo** (`tmux -L rda`, con su configuración en
+  `~/.config/rda/tmux.conf`, que el agente reescribe al arrancar). Tu `tmux` normal y tu
+  `~/.tmux.conf` no ven ni tocan las sesiones de rda, y al revés. La barra de las sesiones de
+  rda empieza con `[rda]`.
+  - Verlas en el PC: `tmux -L rda ls` · entrar a una: `tmux -L rda attach -t <nombre>`.
+  - Llegar desde afuera a una sesión de tu tmux personal: `rda ssh <pc> 'tmux attach -t <nombre>'`.
+- Si el PC se apaga, las sesiones de rda se pierden (no usan tmux-resurrect). Para retomar Claude
+  Code: `claude --continue`.
 
 ## 4. Comandos y archivos sin abrir una terminal
 

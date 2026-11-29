@@ -83,6 +83,9 @@ Cada cliente entra a su propia sesión de tmux en el PC, y las sesiones sobreviv
 | Celular (APK) | `rda` | `rda-agent -tmux otra` |
 | `rda ssh <pc>` desde otro PC | el nombre de ese dispositivo (p. ej. `pc-casa-cli`) | `rda ssh -tmux rda <pc>` entra a la del celular |
 
+Estas sesiones viven en **un tmux propio de rda** (`tmux -L rda ls` para verlas), aparte del tmux
+del usuario y sin leer su `~/.tmux.conf`. Requiere tmux 3.0 o superior.
+
 Desde otro PC, con un dispositivo cliente propio (no uses el nombre del agente de ese PC: la
 señalización guarda una conexión por dispositivo y le quitarías los mensajes):
 ```bash
