@@ -170,7 +170,7 @@ func (s *Session) spray() {
 }
 
 func (s *Session) sprayLoop() {
-	deadline := time.Now().Add(PunchTimeout)
+	deadline := time.Now().Add(s.punchTimeout)
 	t := time.NewTicker(PunchInterval)
 	defer t.Stop()
 	for {

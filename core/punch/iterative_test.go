@@ -151,6 +151,28 @@ func TestIterativeConnectsFromOffice(t *testing.T) {
 	}
 }
 
+// El caso real del 2026-12-03: el Mac en la oficina (simétrico) y el celular por
+// 4G (EIM con filtrado abierto). Al celular le llegan los PING de muchos sockets
+// del Mac, y el que adopta como peer no tiene por qué ser el que el Mac elige como
+// ganador (el primero cuyo PONG procesa). Los dos lados tienen que conectar.
+func TestIterativeConnectsWhenTheOtherSideFiltersOpen(t *testing.T) {
+	for i := range 10 {
+		open := simNet(t)
+		cel, celEv := open(cgnatEIM, "10.0.0.2")
+		mac, macEv := open(oficina, "10.0.0.3")
+		cel.Connect(mac.CandidatesString()) // el celular ya dispara al candidato normal del Mac
+		iterate(t, mac, cel, 256)
+		waitFor(t, macEv, EvConnected)
+		waitFor(t, celEv, EvConnected)
+		if err := cel.Send("hola"); err != nil {
+			t.Fatal(err)
+		}
+		if e := waitFor(t, macEv, EvMessage); e.Text != "hola" {
+			t.Fatalf("vuelta %d: mensaje = %q", i, e.Text)
+		}
+	}
+}
+
 // Con asignación por bloque el rango es chico: bastan pocos sockets y disparos.
 func TestIterativeUsesTheBlock(t *testing.T) {
 	open := simNet(t)

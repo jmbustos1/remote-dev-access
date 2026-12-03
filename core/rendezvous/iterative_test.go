@@ -19,11 +19,14 @@ var (
 	otraSym = natsim.NATConfig{IPs: []string{"198.51.100.50"}, Mapping: natsim.Symmetric}
 )
 
+// Una sola vez: cambiarla en cada test compite con los barridos que siguen vivos
+// del test anterior (lo marca go test -race).
+func init() { punch.SweepPause = time.Millisecond }
+
 // simPair es pair, pero con el UDP por una red simulada: el agente detrás de
 // agentNAT y el cliente detrás de dialerNAT. La señalización es la de siempre.
 func simPair(t *testing.T, agentNAT, dialerNAT natsim.NATConfig) *Dialer {
 	t.Helper()
-	punch.SweepPause = time.Millisecond
 	n := natsim.New(1)
 	t.Cleanup(n.Close)
 	var servers []string

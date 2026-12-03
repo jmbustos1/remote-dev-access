@@ -126,9 +126,12 @@ type Session struct {
 	cfg     Config
 	closeCh chan struct{}
 	once    sync.Once
-	local   netip.AddrPort
-	mapping *upnp.Mapping
-	data    chan []byte // paquetes que no son STUN ni RDA1 (QUIC), ver PacketConn
+	// punchTimeout: PunchTimeout al abrir la sesión. Copiado para que los tests
+	// puedan cambiar la variable sin competir con sesiones de tests anteriores.
+	punchTimeout time.Duration
+	local        netip.AddrPort
+	mapping      *upnp.Mapping
+	data         chan []byte // paquetes que no son STUN ni RDA1 (QUIC), ver PacketConn
 
 	mu         sync.Mutex
 	extras     []Conn // camino iterativo: sockets abiertos por Spray, hasta que uno gana
@@ -161,16 +164,17 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	la := conn.LocalAddr().(*net.UDPAddr)
 	port := uint16(la.Port)
 	s := &Session{
-		conn:      conn,
-		id:        hex.EncodeToString(idb),
-		cfg:       cfg,
-		closeCh:   make(chan struct{}),
-		data:      make(chan []byte, 1024),
-		pending:   map[stun.TxID]chan []byte{},
-		sentAt:    map[uint64]time.Time{},
-		seen:      map[netip.AddrPort]bool{},
-		lastHeard: time.Now(),
-		local:     netx.LocalAddr(port),
+		conn:         conn,
+		id:           hex.EncodeToString(idb),
+		cfg:          cfg,
+		closeCh:      make(chan struct{}),
+		punchTimeout: PunchTimeout,
+		data:         make(chan []byte, 1024),
+		pending:      map[stun.TxID]chan []byte{},
+		sentAt:       map[uint64]time.Time{},
+		seen:         map[netip.AddrPort]bool{},
+		lastHeard:    time.Now(),
+		local:        netx.LocalAddr(port),
 	}
 	if ip, ok := netip.AddrFromSlice(la.IP); ok && !ip.IsUnspecified() {
 		s.local = netip.AddrPortFrom(ip.Unmap(), port) // socket ya atado a una IP (natsim)
@@ -614,6 +618,7 @@ func (s *Session) handle(body string, from netip.AddrPort, conn Conn) {
 		}()
 		log.Info("camino iterativo: un socket acertó, pasa a ser el de la sesión", "local", conn.LocalAddr(), "from", from, "cerrados", len(losers))
 	}
+	newAddr := !s.seen[from]
 	s.seen[from] = true
 	s.lastHeard = time.Now()
 	adopted := false
@@ -638,6 +643,18 @@ func (s *Session) handle(body string, from netip.AddrPort, conn Conn) {
 	}
 	firstInbound := !s.inbound
 	s.inbound = true
+	// Un PING desde una dirección nueva, sin conexión todavía: le mandamos
+	// también un PING nuestro ("triggered check" de ICE). Hace falta en el camino
+	// iterativo: si nuestro NAT deja entrar a cualquiera, nos llegan los PING de
+	// muchos sockets del otro lado, y el que adoptamos como peer puede ser uno que
+	// el otro ya cerró (él se queda con el primero cuyo PONG procesa). Sin esto,
+	// solo le respondemos PONG al ganador y nunca confirmamos nuestra ida y vuelta.
+	var trigger uint64
+	if kind == "PING" && newAddr && !s.connected {
+		s.seq++
+		trigger = s.seq
+		s.sentAt[trigger] = time.Now()
+	}
 	s.mu.Unlock()
 
 	if adopted {
@@ -653,6 +670,9 @@ func (s *Session) handle(body string, from netip.AddrPort, conn Conn) {
 	case "PING":
 		log.Debug("PING recibido → PONG", "from", from, "seq", arg)
 		s.write(from, "PONG "+s.id+" "+arg)
+		if trigger != 0 {
+			s.write(from, fmt.Sprintf("PING %s %d", s.id, trigger))
+		}
 	case "PONG":
 		seq, err := strconv.ParseUint(arg, 10, 64)
 		if err != nil {
@@ -750,7 +770,7 @@ func (s *Session) punchLoop(wait time.Duration) {
 	if wait > 0 && !s.waitFirstShot(wait) {
 		return
 	}
-	deadline := time.Now().Add(PunchTimeout)
+	deadline := time.Now().Add(s.punchTimeout)
 	t := time.NewTicker(PunchInterval)
 	defer t.Stop()
 	for {
