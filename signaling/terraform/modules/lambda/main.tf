@@ -3,6 +3,12 @@ variable "imagen" { type = string }
 variable "rol_arn" { type = string }
 variable "tabla" { type = string }
 variable "dias_retencion_logs" { type = number }
+variable "entorno_extra" {
+  description = "Variables de entorno adicionales (p. ej. las del relay)"
+  type        = map(string)
+  default     = {}
+  sensitive   = true
+}
 
 resource "aws_cloudwatch_log_group" "this" {
   name              = "/aws/lambda/${var.prefijo}"
@@ -22,9 +28,7 @@ resource "aws_lambda_function" "this" {
   timeout     = 10
 
   environment {
-    variables = {
-      RDA_TABLA = var.tabla
-    }
+    variables = merge({ RDA_TABLA = var.tabla }, var.entorno_extra)
   }
 
   lifecycle {

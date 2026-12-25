@@ -180,7 +180,23 @@ Si se pierde el celular: borrar su línea de `authorized_keys` en cada PC y rota
 | "la llave del PC cambió" | Se regeneró `host_ed25519` en ese PC: olvidar la huella en el celular (Ajustes) o borrar la línea en `~/.config/rda/known_hosts`. |
 | El celular dice "Señalización: sin configurar" | Se reinstaló la app: volver a cargar URL, nombre y token. |
 
-## 9. Respaldo
+## 9. Relay
+
+Si ningún camino directo conecta, el cliente pide el relay solo (no hay que hacer nada). La
+primera vez tarda ~25 s porque la tarea de Fargate arranca en frío; se apaga sola tras 10 min sin uso.
+
+| Tarea | Comando |
+|---|---|
+| Probar el relay a propósito | `rda ssh -relay <pc> 'echo ok' < /dev/null` |
+| Probar la escalera completa (directo falla → relay) | `rda ssh -no-direct -v <pc> 'echo ok' < /dev/null` |
+| ¿Está corriendo? | `aws ecs list-tasks --cluster remote-dev-access-signaling-relay` |
+| Ver sus logs | `aws logs tail /ecs/remote-dev-access-signaling-relay --since 30m` |
+| Actualizar su imagen | `make deploy-relay` (la usa la próxima tarea que arranque) |
+| Actualizar la señalización | `make deploy-signaling` |
+
+Las dos puntas necesitan una versión con relay (agente y cliente). Un agente antiguo ignora el pedido.
+
+## 10. Respaldo
 
 Tokens, contraseñas del keystore de la APK y el estado de Terraform están respaldados en una página
 privada de Notion, para reconstruir todo si se pierde un PC. Mantenerla al día al rotar un token o

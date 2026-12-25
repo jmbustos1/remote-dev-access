@@ -1,0 +1,888 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>remote-dev-access · cómo se conectan dos equipos: señalización, camino directo y relay</title>
+<style>
+  :root { --dur: 380ms; }
+  body { font-family: system-ui, sans-serif; background: #f6f7f9; color: #1d2330; margin: 0; padding: 24px; }
+  h1 { font-size: 18px; margin: 0 0 16px; font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
+  .mono { font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
+  .grid { display: grid; grid-template-columns: minmax(380px, max-content) minmax(520px, 1fr); gap: 16px; }
+  .panel { background: #fff; border: 1px solid #dde1e8; border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .panel h2 { font-family: system-ui, sans-serif; font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+              color: #7a8394; margin: 0 0 10px; }
+
+  .code { position: relative; font-size: 15px; }
+  .hl { position: absolute; left: 0; right: 0; height: 28px; background: #fff1b8; border-radius: 5px;
+        box-shadow: inset 4px 0 0 #e0a800; transition: top var(--dur) cubic-bezier(.4,0,.2,1), opacity var(--dur); }
+  .ln { position: relative; height: 28px; line-height: 28px; padding: 0 8px; white-space: pre; display: flex; }
+  .ln .num { color: #a3abb9; width: 2.4em; flex: none; user-select: none; }
+  .ln .anot { margin-left: auto; padding-left: 16px; color: #9a6700; font-size: 13px; opacity: 0; transition: opacity var(--dur); }
+  .ln .anot.ver { opacity: 1; }
+
+  .k { color: #7a8394; }
+  .v { font-weight: 600; }
+  .w { margin: 0 0 14px; font-size: 15px; }
+  .detalle { min-height: 30px; margin-bottom: 8px; }
+  .detalle span { background: #eef4ff; border: 1px solid #c9daff; border-radius: 6px; padding: 4px 8px; display: inline-block;
+                  max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere;
+                  transition: opacity var(--dur); }
+  .valor .v { padding: 1px 4px; border-radius: 4px; transition: background var(--dur); word-break: break-all; }
+  .valor.cambio .v { background: #fff8dc; }
+
+  .arr { display: flex; align-items: flex-start; gap: 14px; }
+  .arr > .k { min-width: 5em; padding-top: 18px; flex: none; }
+  .celdas { position: relative; display: flex; gap: 4px; padding: 16px 0 22px; flex-wrap: nowrap; }
+  .ca { border: 1px solid #dde1e8; border-radius: 5px; padding: 4px 7px; background: #fafbfc; font-size: 14px; min-width: 12px;
+        text-align: center; position: relative; transition: background var(--dur), border-color var(--dur), color var(--dur); }
+  .ca .ix { position: absolute; top: -16px; left: 0; right: 0; text-align: center; font-size: 11px; color: #a3abb9; }
+  .ca.activo { background: #e6f4ea; border-color: #9fd3ae; font-weight: 700; }
+  .ca.actual { background: #fff1b8; border-color: #e0a800; font-weight: 700; }
+  .ca.hecha { color: #a3abb9; }
+  .ca.ventana { background: #eef4ff; border-color: #c9daff; }
+  .ca.descartada { background: #fafbfc; border-color: #dde1e8; color: #c4cad4; font-weight: normal; }
+  .ca.cambio { background: #ffd166; border-color: #e0a800; font-weight: 700; }
+  .ptr { position: absolute; bottom: 0; color: #e0a800; font-size: 15px; line-height: 18px; transform: translateX(-50%);
+         transition: left var(--dur) cubic-bezier(.4,0,.2,1), opacity var(--dur); white-space: nowrap; }
+  .ptr.fin { color: #a3abb9; }
+  .ptrn { bottom: -16px; line-height: 13px; text-align: center; }
+  .ptrn span { font-size: 11px; color: #9a6700; }
+  .celdas:has(.ptrn) { padding-bottom: 48px; }
+  .etq { padding-top: 20px; font-size: 14px; white-space: nowrap; color: #7a8394; }
+
+  /* estilo "editor" (escena.estilo): el panel de código como una ventana de editor oscura */
+  .editor .pcodigo { background: #1b1d2a; border-color: #10111a; padding: 0; overflow: hidden;
+                     box-shadow: 0 10px 28px rgba(20, 24, 40, .22); }
+  .editor .pcodigo h2 { position: relative; margin: 0; padding: 11px 16px 11px 78px; background: #13141d;
+                        border-bottom: 1px solid #0b0c12; color: #aeb6d6; text-transform: none; letter-spacing: 0;
+                        font: 600 12.5px ui-monospace, "DejaVu Sans Mono", monospace; }
+  .editor .pcodigo h2::before { content: ""; position: absolute; left: 16px; top: 50%; width: 11px; height: 11px;
+                                margin-top: -5.5px; border-radius: 50%; background: #ff5f57;
+                                box-shadow: 18px 0 0 #febc2e, 36px 0 0 #28c840; }
+  .editor .code { margin: 12px 0 16px; color: #d5dcf2; font-size: 14px; }
+  .editor .ln { padding: 0 18px 0 6px; }
+  .editor .ln .num { color: #474d6b; width: 2.8em; text-align: right; padding-right: 1.1em; box-sizing: border-box; }
+  .editor .hl { background: rgba(255, 209, 102, .14); box-shadow: inset 3px 0 0 #ffd166; border-radius: 0; }
+  .editor .ln .anot { color: #ffd166; }
+  .editor .tk-c { color: #68708f; font-style: italic; }
+  .editor .tk-s { color: #b5e08c; }
+  .editor .tk-k { color: #c99cf2; }
+  .editor .tk-n { color: #f5946b; }
+  .editor .tk-f { color: #82b1ff; }
+  .editor .tk-t { color: #ffcf70; }
+
+  /* diagrama: nodos, grupos, enlaces y paquetes que viajan (escenas sin trazado de código) */
+  .dg { width: 100%; height: auto; display: block; font-family: system-ui, sans-serif; }
+  .dg .grupo rect { fill: #fff8ec; stroke: #f0b561; stroke-width: 1.2; stroke-dasharray: 5 4; }
+  .dg .grupo text { fill: #b06a00; font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+  .dg .nodo rect { fill: #fff; stroke: #b8c0cc; stroke-width: 1.4; transition: fill var(--dur), stroke var(--dur), opacity var(--dur); }
+  .dg .nodo .t { font-size: 15px; font-weight: 700; fill: #1d2330; }
+  .dg .nodo .s { font-size: 12px; fill: #7a8394; font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
+  .dg .nodo.aws rect { stroke: #e08a00; }
+  .dg .nodo.nat rect { fill: #eef0f4; stroke: #9aa3b2; }
+  .dg .nodo.nat .t { font-size: 12px; fill: #5b6475; }
+  .dg .nodo.activo rect { fill: #fff1b8; stroke: #e0a800; stroke-width: 2.2; }
+  .dg .nodo.ok rect { fill: #e6f4ea; stroke: #3d9a5f; stroke-width: 2.2; }
+  .dg .nodo.mal rect { fill: #fdecea; stroke: #d64545; stroke-width: 2.2; }
+  .dg .nodo.apagado { opacity: .38; }
+  .dg .nodo.apagado rect { stroke-dasharray: 4 4; }
+  .dg .nodo { transition: opacity var(--dur); }
+  .dg .enlace { fill: none; stroke: #c4cad4; stroke-width: 1.6; transition: stroke var(--dur), opacity var(--dur); }
+  .dg .enlace { stroke-linejoin: round; }
+  .dg .enlace.ws { stroke: #5b8def; stroke-dasharray: 2 5; stroke-linecap: round; stroke-width: 2; }
+  .dg .enlace.directo { stroke: #3d9a5f; stroke-width: 3.2; }
+  .dg .enlace.relay { stroke: #d64545; stroke-width: 3.2; }
+  .dg .enlace.roto { stroke: #d64545; stroke-dasharray: 7 6; opacity: .55; }
+  .dg .enlace.tenue { stroke: #e3e7ee; }
+  .dg .guia { fill: none; stroke: #b3bbc9; stroke-width: 1.4; stroke-dasharray: 2 6; stroke-linecap: round; }
+  .dg .etqe { font-size: 12.5px; font-weight: 700; paint-order: stroke; stroke: #fff; stroke-width: 4px; fill: #5b6475; font-family: ui-monospace, "DejaVu Sans Mono", monospace; }
+  .dg .pk circle { stroke: #fff; stroke-width: 1.5; }
+  .dg .pk text { font-size: 12.5px; font-weight: 700; font-family: ui-monospace, "DejaVu Sans Mono", monospace;
+                 paint-order: stroke; stroke: #fff; stroke-width: 3.5px; }
+  .dg .pk.senal circle { fill: #5b8def; } .dg .pk.senal text { fill: #2f5fc4; }
+  .dg .pk.stun circle { fill: #9b6ad8; }  .dg .pk.stun text { fill: #6b3fb0; }
+  .dg .pk.ping circle { fill: #e0a800; }  .dg .pk.ping text { fill: #9a6700; }
+  .dg .pk.quic circle { fill: #3d9a5f; }  .dg .pk.quic text { fill: #23733f; }
+  .dg .pk.relay circle { fill: #d64545; } .dg .pk.relay text { fill: #a32626; }
+  .dg .pk.aws circle { fill: #e08a00; }   .dg .pk.aws text { fill: #a05f00; }
+  .dg .pk .x { fill: #d64545; font-size: 15px; stroke-width: 4px; opacity: 0; }
+  .dg .pk.perdido .x { opacity: 1; }
+  .dg .pk.perdido circle { opacity: .35; }
+
+  .dict .fila { border: 1px solid #dde1e8; border-radius: 6px; padding: 5px 10px; margin: 5px 0; font-size: 14px;
+                transition: background var(--dur), border-color var(--dur); word-break: break-all; }
+  .dict .fila.cambio { background: #ffd16655; border-color: #e0a800; }
+  .dict .fila.resaltado { background: #fff8dc; border-color: #e0a800; }
+  .dict .flecha { color: #7a8394; }
+
+  .tabla { border-collapse: collapse; font-size: 14px; }
+  .tabla th { font-weight: normal; font-size: 11px; color: #a3abb9; padding: 0 4px; }
+  .tabla td { width: 28px; height: 28px; text-align: center; border: 1px solid #dde1e8; background: #fafbfc;
+              font-weight: 700; transition: background var(--dur), box-shadow var(--dur); }
+  .tabla td.vacia { color: #a3abb9; font-weight: normal; }
+  .tabla td.cruz { background: #eef4ff; }
+  .tabla td.descartada { color: #c4cad4; font-weight: normal; }
+  .tabla td.actual { background: #fff1b8; box-shadow: inset 0 0 0 3px #e0a800; }
+  .tabla td.cambio { background: #ffd166; }
+  .tabla td.bd { border-right: 2px solid #7a8394; }
+  .tabla td.bb { border-bottom: 2px solid #7a8394; }
+  .grilla .cont { display: flex; gap: 20px; align-items: flex-start; margin-top: 4px; }
+  .dict .filas.multi { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0 8px; }
+  svg.ll .nodo rect { fill: #fff; stroke: #7a8394; stroke-width: 2; transition: fill var(--dur), stroke var(--dur); }
+  svg.ll .nodo.apuntado rect { fill: #fff1b8; stroke: #e0a800; }
+  svg.ll .nodo.cambio rect { fill: #fff8dc; stroke: #e0a800; }
+  svg.ll .nodo text { font: 700 15px ui-monospace, "DejaVu Sans Mono", monospace; fill: #1d2330; }
+  svg.ll .enlace { fill: none; stroke: #7a8394; stroke-width: 3; }
+  svg.ll .enlace.cambio { stroke: #e0a800; }
+  svg.ll .random { fill: none; stroke: #8250df; stroke-width: 2; stroke-dasharray: 5 4; }
+  svg.ll .nulo { font: 700 15px ui-monospace, monospace; fill: #7a8394; }
+  svg.ll .etqp { font: 13px ui-monospace, "DejaVu Sans Mono", monospace; fill: #9a6700;
+                 transition: transform var(--dur) cubic-bezier(.4,0,.2,1); }
+  svg.arb .arista { stroke-width: 2; }
+  svg.arb .arista.hecha { stroke: #a3abb9; }
+  svg.arb .arista.camino { stroke: #e0a800; stroke-width: 3; }
+  svg.arb .arista.futuro { stroke: #dde1e8; stroke-width: 1; }
+  svg.arb .rama { font: 11px ui-monospace, monospace; fill: #7a8394; paint-order: stroke; stroke: #fff; stroke-width: 4px; }
+  svg.arb .rama.camino { fill: #9a6700; }
+  svg.arb .nivel { font: 13px ui-monospace, monospace; fill: #7a8394; }
+  svg.arb .nodoA rect { stroke-width: 1; transition: fill var(--dur), stroke var(--dur); }
+  svg.arb .nodoA text { font: 13px ui-monospace, "DejaVu Sans Mono", monospace; }
+  svg.arb .nodoA text.llam { font-size: 11px; fill: #7a8394; }
+  svg.arb .nodoA.actual text.llam { fill: #1d2330; }
+  svg.arb .nodoA text.espera { font-size: 11px; fill: #8250df; }
+  svg.arb .nodoA text.espera.ret { fill: #1a7f37; stroke: #fff; stroke-width: 4px; paint-order: stroke; }
+  .ln .marca { margin-left: auto; padding-left: 12px; font-size: 13px; white-space: nowrap; }
+  .ln .marca + .anot { margin-left: 0; }
+  .ln .marca .espera { color: #8250df; }
+  .ln .marca .sigue { color: #9a6700; margin-right: 10px; }
+  .ln.con-espera { box-shadow: inset 3px 0 0 #8250df; }
+  .ln.con-sigue { box-shadow: inset 3px 0 0 #e0a800; }
+  svg.arb .nodoA.futuro rect { fill: #f6f7f9; stroke: #dde1e8; }
+  svg.arb .nodoA.terminado rect { fill: #fff; stroke: #7a8394; } svg.arb .nodoA.terminado text { fill: #7a8394; }
+  svg.arb .nodoA.resultado rect { fill: #e6f4ea; stroke: #9fd3ae; stroke-width: 2; } svg.arb .nodoA.resultado text { fill: #1d2330; }
+  svg.arb .nodoA.en_pila rect { fill: #fff8dc; stroke: #e0a800; stroke-width: 2; }
+  svg.arb .nodoA.actual rect { fill: #ffd166; stroke: #e0a800; stroke-width: 3; } svg.arb .nodoA.actual text { font-weight: 700; }
+  td.camino { background: #e6f4ea; }
+  svg.grafo .ar { stroke-width: 2; transition: stroke var(--dur, .38s); }
+  svg.grafo .ar.g { stroke: #a3abb9; } svg.grafo .pfg { fill: #a3abb9; }
+  svg.grafo .ar.v { stroke: #1a7f37; stroke-width: 3; } svg.grafo .pfv { fill: #1a7f37; }
+  svg.grafo .ar.a { stroke: #e0a800; stroke-width: 4; } svg.grafo .pfa { fill: #e0a800; }
+  svg.grafo circle { fill: #fff; stroke: #7a8394; stroke-width: 2; transition: fill .3s, stroke .3s; }
+  svg.grafo .visitado circle { fill: #e6f4ea; stroke: #9fd3ae; }
+  svg.grafo .descartado circle { fill: #ffe3e3; stroke: #e5a0a0; }
+  svg.grafo .frontera circle { stroke: #e0a800; stroke-width: 3; }
+  svg.grafo .actual circle { fill: #ffd166; stroke: #e0a800; stroke-width: 3; }
+  svg.grafo .etqp { font: 13px ui-monospace, monospace; fill: #9a6700; font-weight: normal; }
+  svg.grafo text { font: 700 14px ui-monospace, "DejaVu Sans Mono", monospace; fill: #1d2330; }
+  svg.bin line { stroke: #7a8394; stroke-width: 2; }
+  svg.bin circle { fill: #fff; stroke: #7a8394; stroke-width: 2; }
+  svg.bin .apuntado circle { fill: #fff1b8; stroke: #e0a800; }
+  svg.bin .cambio circle { fill: #ffd166; stroke: #e0a800; }
+  svg.bin text { font: 700 14px ui-monospace, "DejaVu Sans Mono", monospace; fill: #1d2330; }
+  svg.bin .etqp { font: 13px ui-monospace, monospace; fill: #9a6700; font-weight: normal; }
+  .pila-llamadas { display: flex; align-items: center; gap: 14px; }
+  .pila-llamadas .items { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pila-llamadas .llamada { border: 1px solid #dde1e8; border-radius: 6px; padding: 3px 8px; font-size: 13px; background: #fafbfc; }
+  .pila-llamadas .llamada.actual { background: #ffd166; border-color: #e0a800; font-weight: 700; }
+  .pila-llamadas .sep { color: #7a8394; font-size: 13px; }
+  .entra { animation: entra calc(var(--dur) * 1.2) ease-out; }
+  @keyframes entra { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  .pop { animation: pop calc(var(--dur) * 1.3) ease-out; }
+  @keyframes pop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+
+  .texto { margin-top: 16px; font-size: 17px; background: #fff; border: 1px solid #dde1e8; border-radius: 10px;
+           padding: 14px 16px; min-height: 26px; }
+  .controles { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button { font-size: 15px; padding: 6px 12px; border-radius: 6px; border: 1px solid #c4cad4; background: #fff; cursor: pointer; }
+  button:hover { background: #f0f2f5; }
+  input[type=range] { flex: 1; min-width: 200px; }
+  .paso { font-variant-numeric: tabular-nums; color: #5a6475; min-width: 90px; }
+  .ayuda { color: #7a8394; font-size: 13px; margin-top: 6px; }
+  .sin-anim * { transition: none !important; animation: none !important; }
+</style>
+</head>
+<body class="sin-anim">
+<h1 id="titulo"></h1>
+<div class="grid">
+  <div class="panel pcodigo"><h2 id="codigoTit">Código</h2><div class="code mono" id="code"><div class="hl" id="hl"></div></div></div>
+  <div class="panel mono"><h2>Datos</h2><div class="detalle"><span id="detalle"></span></div><div id="datos"></div></div>
+</div>
+<div class="panel" id="arbolPanel" style="display:none; margin-top:16px"><h2>Llamadas</h2><div id="arbolCont"></div></div>
+<div class="texto" id="texto"></div>
+<div class="controles">
+  <button id="inicio">|◀</button><button id="prev">◀</button><button id="play">▶ Play</button><button id="next">▶|</button>
+  <input type="range" id="barra" min="0" value="0">
+  <span class="paso" id="paso"></span>
+  <label>Velocidad <select id="vel"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+</div>
+<div class="ayuda">Teclado: ← → para avanzar o retroceder, espacio para play/pausa.</div>
+<script>
+const ESCENA = {"titulo": "remote-dev-access · cómo se conectan dos equipos: señalización, camino directo y relay", "codigo": [], "cuadros": [{"linea": null, "texto": "El mapa. Dos equipos, cada uno detrás de su NAT, quieren hablar directo. En AWS hay tres piezas que solo los PRESENTAN: API Gateway (mantiene los WebSocket), una Lambda (la lógica) y una tabla de DynamoDB (quién existe y quién está conectado). El relay en Fargate está APAGADO: solo se enciende si lo directo falla.", "ms": 6500, "detalle": null, "anotaciones": {}, "archivo": "signaling/terraform/main.tf", "codigo": ["module \"dynamodb\" { ... }   # tabla: dispositivos y conexiones", "module \"lambda\"   { ... }   # toda la lógica, en una función", "module \"apigw\"    { ... }   # WebSocket: $connect, $disconnect, mensajes", "module \"relay\"    { ... }   # ECR + ECS/Fargate, bajo demanda", "module \"budget\"   { ... }   # alerta de costo"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [], "paquetes": []}]}, {"linea": 5, "texto": "El agente del PC abre un WebSocket hacia API Gateway (sale HACIA AFUERA: su NAT lo permite). En los headers manda su nombre y su token.", "ms": 4200, "detalle": null, "anotaciones": {}, "archivo": "core/signaling/client.go", "codigo": ["func (c *Client) session() error {", "    h := http.Header{}", "    h.Set(\"X-RDA-Device\", c.cfg.Device)       // \"pc-casa\"", "    h.Set(\"Authorization\", \"Bearer \"+c.cfg.Token)", "    conn, _, err := websocket.Dial(ctx, c.cfg.URL,", "        &websocket.DialOptions{HTTPHeader: h})", "    ...", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "activo"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [], "paquetes": [{"tipo": "senal", "etq": "$connect + token", "ruta": ["pc", "natB", "apigw"], "espera": 0}]}]}, {"linea": 9, "texto": "API Gateway invoca la Lambda con la ruta $connect. La Lambda lee el dispositivo en DynamoDB, compara el SHA-256 del token (la tabla nunca guarda el token) y anota el id de la conexión.", "ms": 4200, "detalle": null, "anotaciones": {}, "archivo": "core/signaling/hub.go", "codigo": ["func (h *Hub) Connect(ctx, connID, device, token string) error {", "    d, err := h.Store.Device(ctx, device)   // GetItem dev#pc-casa", "    if err != nil { return ErrUnauthorized }", "    got := HashToken(token)                 // sha256", "    if subtle.ConstantTimeCompare(", "        []byte(got), []byte(d.TokenHash)) != 1 {", "        return ErrUnauthorized", "    }", "    return h.Store.SetConnection(ctx, device, connID)", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118, "estado": "activo"}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "aws", "etq": "$connect", "ruta": ["apigw", "lambda"], "espera": 0}, {"tipo": "aws", "etq": "GetItem / UpdateItem", "ruta": ["lambda", "ddb"], "espera": 500}]}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"]], "cambios": ["dev#pc-casa"]}]}, {"linea": 5, "texto": "El cliente (el celular, u otro PC con `rda ssh`) hace lo mismo. Ahora los dos tienen un WebSocket abierto: por ahí AWS puede AVISARLES algo sin que pregunten. Eso es toda la señalización: un canal para pasar mensajes chicos.", "ms": 4200, "detalle": null, "anotaciones": {}, "archivo": "signaling/lambda/main.go", "codigo": ["switch rc.RouteKey {", "case \"$connect\":", "    device := header(req.Headers, \"X-RDA-Device\")", "    token := strings.TrimPrefix(header(...), \"Bearer \")", "    if err := hub.Connect(ctx, rc.ConnectionID,", "        device, token); err != nil {", "        return Response{StatusCode: 401}, nil", "    }", "case \"$disconnect\":", "    hub.Disconnect(ctx, rc.ConnectionID)", "default:", "    hub.Message(ctx, rc.ConnectionID, []byte(req.Body))", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": "activo"}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "senal", "etq": "$connect + token", "ruta": ["cli", "natA", "apigw"], "espera": 0}]}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": ["dev#celular"]}]}, {"linea": 4, "texto": "Quieres conectarte. El cliente abre un socket UDP y le pregunta a un servidor STUN: \"¿con qué IP:puerto me ves?\". Esa es su dirección pública (la que le puso su NAT). Junto con su IP local, son sus CANDIDATOS.", "ms": 4200, "detalle": "candidatos del cliente: 198.51.100.9:35331 · 10.0.0.5:50463", "anotaciones": {}, "archivo": "core/punch/session.go", "codigo": ["func Open(ctx context.Context, cfg Config) (*Session, error) {", "    conn, fixed, err := listen(cfg, cfg.Port)   // socket UDP", "    ...", "    pub4, err := s.discover(ctx, \"ip4\")         // STUN", "    s.addCand(Candidate{CandSTUN, pub4})", "    s.detectNAT(ctx, pub4)   // 2º servidor: ¿NAT simétrico?", "    ...", "    s.addCand(Candidate{CandLocal, s.local})", "    return s, nil", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140, "estado": "activo"}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "stun", "etq": "¿cómo me ves?", "ruta": ["cli", "natA", "stun"], "espera": 0}, {"tipo": "stun", "etq": "198.51.100.9:35331", "ruta": ["stun", "natA", "cli"], "espera": 900}]}, {"tipo": "valor", "nombre": "t", "valor": "0,0 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 8, "texto": "OFFER. El cliente manda sus candidatos por su WebSocket. La Lambda busca en DynamoDB la conexión del PC y le reenvía el mensaje por la API de conexiones de API Gateway. La Lambda no interpreta el contenido: solo lo pasa.", "ms": 5200, "detalle": "{\"kind\":\"offer\",\"session\":\"1dbd…\",\"candidates\":\"198.51.100.9:35331 10.0.0.5:50463\",\"nat\":\"eim\"}", "anotaciones": {}, "archivo": "core/signaling/hub.go", "codigo": ["case \"signal\":", "    target, err := h.Store.ConnectionOf(ctx, in.To)", "    if err != nil {", "        return h.reply(ctx, connID, Outbound{", "            Type: \"error\", Error: in.To + \" no está conectado\"})", "    }", "    msg, _ := json.Marshal(Outbound{", "        Type: \"signal\", From: from, Data: in.Data})", "    err = h.Poster.Post(ctx, target, msg)   // PostToConnection"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "senal", "etq": "offer", "ruta": ["cli", "natA", "apigw", "lambda"], "espera": 0}, {"tipo": "aws", "etq": "¿conn de pc-casa?", "ruta": ["lambda", "ddb"], "espera": 1000}, {"tipo": "senal", "etq": "offer", "ruta": ["lambda", "apigw", "natB", "pc"], "espera": 1700}]}, {"tipo": "valor", "nombre": "t", "valor": "0,1 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 4, "texto": "ANSWER. El agente abre SU socket, le pregunta a STUN, y responde con sus candidatos por el mismo camino. (Busca UPnP 2 s antes de responder: por eso la answer tarda ~2,4 s.) Ahora cada lado conoce las direcciones del otro.", "ms": 5200, "detalle": "candidatos del PC: 203.0.113.7:41976 · 192.168.1.20:41976", "anotaciones": {}, "archivo": "core/rendezvous/rendezvous.go", "codigo": ["func (l *Listener) handle(in signaling.Incoming) {", "    ...                       // json → message{Kind:\"offer\"}", "    s, err := punch.Open(ctx, punch.Config{...})", "    l.sessions[in.From] = s", "    l.client.Signal(in.From, message{", "        Kind: \"answer\", Session: m.Session,", "        Candidates: s.CandidatesString(), NAT: s.NAT()})", "    wait := ListenerFirstShot          // 1 s", "    s.ConnectAfter(m.Candidates, wait)", "    go l.cfg.OnSession(in.From, s)     // QUIC + SSH esperan", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "activo"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "stun", "etq": "¿cómo me ves?", "ruta": ["pc", "natB", "stun"], "espera": 0}, {"tipo": "senal", "etq": "answer", "ruta": ["pc", "natB", "apigw", "lambda", "apigw", "natA", "cli"], "espera": 1100}]}, {"tipo": "valor", "nombre": "t", "valor": "2,4 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 8, "texto": "HOLE PUNCHING. El cliente dispara un PING a los candidatos del PC apenas recibe la answer; el agente espera 1 s para que el cliente dispare primero (así el NAT del cliente anota la conversación antes de que llegue nada). Cada PING que SALE abre un agujero en su propio NAT.", "ms": 5200, "detalle": "A partir de aquí hay dos finales posibles: A (conecta directo) o B (no conecta → relay).", "anotaciones": {}, "archivo": "core/punch/session.go", "codigo": ["// ConnectAfter: el primer PING sale tras \"wait\", o antes si", "// llega un paquete del otro lado.", "func (s *Session) ConnectAfter(candidates string,", "    wait time.Duration) error {", "    remote, err := ParseCandidates(candidates)", "    ...", "    s.remote, s.punching, s.holding = remote, true, wait > 0", "    go s.punchLoop(wait)   // \"RDA1 PING <id> <seq>\" c/ 0,5 s", "    return nil", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": "activo"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": "activo"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "ping", "etq": "RDA1 PING", "ruta": ["cli", "natA", "natB"], "espera": 0, "pierde": "natB"}, {"tipo": "ping", "etq": "RDA1 PING", "ruta": ["pc", "natB", "natA"], "espera": 1100, "pierde": "natA", "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "2,5 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 8, "texto": "CASO A · conecta directo. Un PING del cliente cruza por el agujero que abrió el PING del PC. El PC responde PONG a la dirección de donde le llegó, y el PONG cruza por el agujero del cliente. Ida y vuelta confirmada: es lo normal y tarda menos de 1 s.", "ms": 4200, "detalle": "✓ conectado directo con 203.0.113.7:41976", "anotaciones": {}, "archivo": "core/punch/session.go", "codigo": ["func (s *Session) handle(body string, from netip.AddrPort, ...) {", "    kind, sender, arg := parts[0], parts[1], parts[2]", "    s.seen[from] = true              // habló RDA1: se le acepta QUIC", "    switch kind {", "    case \"PING\":", "        s.write(from, \"PONG \"+s.id+\" \"+arg)", "    case \"PONG\":", "        s.connected = true", "        s.peer = from                // el camino confirmado", "        log.Info(\"✓ conectado directo\", \"peer\", from, \"rtt\", rtt)", "        s.emit(Event{Kind: EvConnected, Addr: from, RTT: rtt})", "    }", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": "ok"}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "ok"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "directo", "etq": "directo · RTT 38 ms"}], "paquetes": [{"tipo": "ping", "etq": "PING", "ruta": ["cli", "natA", "natB", "pc"], "espera": 0}, {"tipo": "ping", "etq": "PONG", "ruta": ["pc", "natB", "natA", "cli"], "espera": 1000, "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "2,9 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 3, "texto": "CASO A · por ese mismo par de sockets va QUIC (TLS 1.3) y, dentro, SSH hasta el tmux del PC. AWS ya no participa: ni la Lambda ni DynamoDB ven un solo byte de la sesión, y el relay nunca se encendió. Costo de esta conexión: unos pocos mensajes de WebSocket.", "ms": 6000, "detalle": "FIN DEL CASO A. Lo que sigue es el otro final: cuando lo directo no conecta.", "anotaciones": {}, "archivo": "core/tunnel/tunnel.go", "codigo": ["// El canal confiable usa el MISMO socket del punching.", "func Dial(ctx context.Context, s *punch.Session) (*Conn, error) {", "    tr := &quic.Transport{Conn: s.PacketConn()}", "    c, err := tr.Dial(ctx, punch.PeerAddr, &tls.Config{", "        NextProtos: []string{\"rda/1\"}, ...}, quicConfig)", "    ...", "}", "// cliente: st := conn.OpenStream()  → sshclient.Open(st, ...)", "// agente:  tunnel.Serve(ctx, s, ssh.Handle) → pty → tmux"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": "ok"}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "ok"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "directo", "etq": "directo · RTT 38 ms"}], "paquetes": [{"tipo": "quic", "etq": "QUIC { SSH { teclas } }", "ruta": ["cli", "natA", "natB", "pc"], "espera": 0}, {"tipo": "quic", "etq": "QUIC { SSH { pantalla } }", "ruta": ["pc", "natB", "natA", "cli"], "espera": 1100, "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "3,3 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 1, "texto": "CASO B · volvemos al punching, en una red difícil (por ejemplo, los dos con NAT simétrico: cada NAT le pone un puerto NUEVO a cada destino, así que nadie le acierta al agujero del otro). Los PING mueren en el NAT contrario. El cliente espera 5 s.", "ms": 4200, "detalle": "ningún PONG en 5 s", "anotaciones": {}, "archivo": "core/rendezvous/rendezvous.go", "codigo": ["var (", "    FirstAttempt    = 5 * time.Second   // intento normal", "    ListenerFirstShot = time.Second", "    DialerHold      = time.Second", "    RelayAfterRetry = 3 * time.Second   // del reintento al relay", "    RelayPoll       = 4 * time.Second   // re-preguntar si arranca", "    RelayStart      = 90 * time.Second  // espera máxima", ")"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": "mal"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": "mal"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "ping", "etq": "PING", "ruta": ["cli", "natA", "natB"], "espera": 0, "pierde": "natB"}, {"tipo": "ping", "etq": "PING", "ruta": ["pc", "natB", "natA"], "espera": 500, "pierde": "natA", "dy": 26}, {"tipo": "ping", "etq": "PING", "ruta": ["cli", "natA", "natB"], "espera": 1300, "pierde": "natB"}]}, {"tipo": "valor", "nombre": "t", "valor": "2,5 s → 7,4 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 10, "texto": "CASO B · reintento. El cliente cierra esos sockets y manda una offer nueva pidiendo el orden inverso: ahora dispara primero el agente. Cubre los NAT de Linux (la zona Wi-Fi de un celular), que se \"envenenan\" según quién escribe primero. En esta red tampoco alcanza.", "ms": 5600, "detalle": "segunda offer a los 7,4 s; answer a los 9,8 s; 3 s más sin PONG", "anotaciones": {}, "archivo": "core/rendezvous/rendezvous.go", "codigo": ["func (d *Dialer) Connect(ctx, pc string, ...) (*punch.Session, error) {", "    // Intento 1: el cliente dispara primero.", "    s, err := d.attempt(ctx, pc, OrderDialerFirst,", "        FirstAttempt, -1, onEvent)", "    if err == nil || !errors.Is(err, errNoPunch) {", "        return s, err", "    }", "    // Intento 2: sockets nuevos y el orden invertido.", "    // Si en unos segundos tampoco conecta, se pide el relay.", "    return d.attempt(ctx, pc, OrderListenerFirst,", "        ConnectTimeout, RelayAfterRetry, onEvent)", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": "mal"}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": "mal"}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "senal", "etq": "offer {order:\"listener-first\"}", "ruta": ["cli", "natA", "apigw", "lambda", "apigw", "natB", "pc"], "espera": 0}, {"tipo": "ping", "etq": "PING", "ruta": ["pc", "natB", "natA"], "espera": 1900, "pierde": "natA", "dy": 26}, {"tipo": "ping", "etq": "PING", "ruta": ["cli", "natA", "natB"], "espera": 2500, "pierde": "natB"}]}, {"tipo": "valor", "nombre": "t", "valor": "7,4 s → 13,9 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 6, "texto": "CASO B · el cliente pide el RELAY por su WebSocket: \"quiero relay para la sesión X con pc-casa\". Es un mensaje más de la señalización, no una conexión nueva.", "ms": 4200, "detalle": null, "anotaciones": {}, "archivo": "core/rendezvous/rendezvous.go", "codigo": ["for {", "    select {", "    case <-connected:          // conectó directo: no hace falta", "        return s, nil", "    case <-ask:                // pasó relayAfter sin conectar", "        ask = nil", "        d.client.Relay(pc, id)", "        // → {\"action\":\"relay\",\"to\":\"pc-casa\",\"session\":\"019d…\"}", "    case info := <-relays:     // respuesta de la Lambda", "        ...", "    }", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "relay", "etq": "{\"action\":\"relay\"}", "ruta": ["cli", "natA", "apigw", "lambda"], "espera": 0}]}, {"tipo": "valor", "nombre": "t", "valor": "13,9 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": 12, "texto": "La Lambda mira en DynamoDB si hay un relay vivo: la fila relay#endpoint con un latido de menos de 75 s. No hay. Entonces toma un candado (para no lanzar dos tareas si llegan dos pedidos juntos) y llama a ECS RunTask.", "ms": 5600, "detalle": null, "anotaciones": {}, "archivo": "signaling/lambda/relay.go", "codigo": ["func (r *fargateRelay) Endpoint(ctx) (string, error) {", "    out, _ := r.db.GetItem(ctx, ...)        // relay#endpoint", "    if addr != \"\" && now-seen < 75 {", "        return addr, nil                    // hay relay vivo", "    }", "    _, err := r.db.PutItem(ctx, &dynamodb.PutItemInput{", "        Item: {\"pk\": \"relay#launch\", \"until\": now+120},", "        ConditionExpression:", "            \"attribute_not_exists(pk) OR #u < :now\"})", "    if errors.As(err, &busy) { return \"\", nil }  // ya la lanzaron", "    r.ecs.RunTask(ctx, &ecs.RunTaskInput{", "        LaunchType: \"FARGATE\", AssignPublicIp: \"ENABLED\", ...})", "    return \"\", nil                          // \"\" = arrancando", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118, "estado": "activo"}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "aws", "etq": "GetItem relay#endpoint", "ruta": ["lambda", "ddb"], "espera": 0, "dy": -38}, {"tipo": "aws", "etq": "PutItem relay#launch", "ruta": ["lambda", "ddb"], "espera": 800, "dy": 46}, {"tipo": "relay", "etq": "RunTask", "ruta": ["lambda", "relay"], "espera": 1600}]}, {"tipo": "valor", "nombre": "t", "valor": "14,0 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"]], "cambios": ["relay#launch"]}]}, {"linea": 5, "texto": "La Lambda le responde al cliente \"arrancando\" y termina (una Lambda no puede quedarse esperando). Fargate baja la imagen del contenedor desde ECR y lo inicia: unos 15 s. Mientras, el cliente vuelve a preguntar cada 4 s, y espera hasta 90 s.", "ms": 5200, "detalle": "el relay está arrancando: espero (hasta 1m30s)", "anotaciones": {}, "archivo": "core/signaling/hub.go", "codigo": ["func (h *Hub) relay(ctx, connID string, in inbound) error {", "    info := RelayInfo{Session: in.Session}", "    ...", "    addr, err := h.Relay.Endpoint(ctx)", "    if addr == \"\" {", "        info.Pending = true        // arrancando: volver a pedir", "        return answer()            // solo a quien preguntó", "    }", "    ...", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "activo"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "relay", "etq": "{\"pending\":true}", "ruta": ["lambda", "apigw", "natA", "cli"], "espera": 0}, {"tipo": "aws", "etq": "pull imagen", "ruta": ["ecr", "relay"], "espera": 900}]}, {"tipo": "valor", "nombre": "t", "valor": "14 s → 30 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"]], "cambios": []}]}, {"linea": 12, "texto": "El relay arranca y SE ANUNCIA SOLO: le pregunta a STUN con qué IP pública lo ve internet, y lo escribe en la tabla, con un latido cada 30 s. Por eso la Lambda nunca tiene que consultarle a ECS ni a EC2 dónde quedó la tarea.", "ms": 4200, "detalle": null, "anotaciones": {}, "archivo": "relay/main.go", "codigo": ["conn, _ := net.ListenUDP(\"udp4\", laddr)        // :47800", "mapped, _, _ := stun.Query(conn, srv, ...)     // ¿cómo me ven?", "addr := mapped.String()                        // 192.0.2.50:47800", "", "announce := func() {", "    db.PutItem(ctx, &dynamodb.PutItemInput{Item: {", "        \"pk\":   \"relay#endpoint\",", "        \"addr\": addr,", "        \"seen\": time.Now().Unix(),             // latido", "    }})", "}", "go srv.Serve(conn)", "announce()            // y de nuevo cada 30 s"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118, "estado": "activo"}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "ok"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "stun", "etq": "¿cómo me ves?", "ruta": ["relay", "stun"], "espera": 0}, {"tipo": "aws", "etq": "PutItem relay#endpoint", "ruta": ["relay", "ddb"], "espera": 1100, "dy": -38}]}, {"tipo": "valor", "nombre": "t", "valor": "≈ 29 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"], ["relay#endpoint", "addr=192.0.2.50:47800  seen=ahora"]], "cambios": ["relay#endpoint"]}]}, {"linea": 2, "texto": "El cliente vuelve a preguntar. Ahora la Lambda encuentra el relay vivo y FIRMA una credencial para esa sesión: HMAC(secreto, sesión|vencimiento). El secreto solo lo conocen la Lambda y el relay. La respuesta va a LOS DOS lados.", "ms": 5600, "detalle": "{\"session\":\"019d…\",\"addr\":\"192.0.2.50:47800\",\"exp\":1798225380,\"mac\":\"5c0e…\"}", "anotaciones": {}, "archivo": "core/signaling/hub.go", "codigo": ["info.Addr = addr                                   // 192.0.2.50:47800", "info.Exp = time.Now().Add(RelayTTL).Unix()         // +10 min", "info.MAC = relay.Token(h.RelaySecret, in.Session, info.Exp)", "raw, _ := json.Marshal(info)", "// Primero al otro lado; después a quien preguntó.", "h.Poster.Post(ctx, target, Outbound{Type: \"relay\", Data: raw})", "return h.reply(ctx, connID, Outbound{Type: \"relay\", Data: raw})", "", "// core/relay: func Token(secret, session, exp) string {", "//     h := hmac.New(sha256.New, secret)", "//     fmt.Fprintf(h, \"%s|%d\", session, exp)", "//     return hex(h.Sum(nil)[:16]) }"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws", "estado": "activo"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "ok"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "relay", "etq": "{\"action\":\"relay\"}", "ruta": ["cli", "natA", "apigw", "lambda"], "espera": 0}, {"tipo": "relay", "etq": "{addr, exp, mac}", "ruta": ["lambda", "apigw", "natB", "pc"], "espera": 1400, "dy": 26}, {"tipo": "relay", "etq": "{addr, exp, mac}", "ruta": ["lambda", "apigw", "natA", "cli"], "espera": 1400}]}, {"tipo": "valor", "nombre": "t", "valor": "30,8 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"], ["relay#endpoint", "addr=192.0.2.50:47800  seen=ahora"]], "cambios": []}]}, {"linea": 8, "texto": "Cada lado se registra en el relay con un BIND, enviado DESDE EL SOCKET DE SU SESIÓN (sale hacia afuera: ningún NAT lo bloquea). El relay verifica el MAC y anota de qué IP:puerto viene cada lado.", "ms": 4200, "detalle": "relay: sesión 019d… → lado a = 198.51.100.9:61002 · lado b = 203.0.113.7:52311", "anotaciones": {}, "archivo": "core/relay/relay.go", "codigo": ["// \"RDA1 BIND <sesión> <a|b> <vencimiento> <mac>\"", "func (s *Server) bind(body string, from netip.AddrPort) []byte {", "    ...", "    if time.Now().Unix() > exp { return nil }       // vencida", "    if !hmac.Equal([]byte(Token(s.Secret, id, exp)),", "        []byte(f[4])) {", "        return nil                                   // no es nuestra", "    }", "    ses.addr[side] = from          // así ve el relay a ese lado", "    s.addrs[from] = peer{id, side}", "    return []byte(\"RDA1 BOUND \" + id)", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "activo"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "a": "pc", "tipo": "roto"}], "paquetes": [{"tipo": "relay", "etq": "BIND 019d… a", "ruta": ["cli", "natA", "relay"], "espera": 0}, {"tipo": "relay", "etq": "BIND 019d… b", "ruta": ["pc", "natB", "relay"], "espera": 300, "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "30,9 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"], ["relay#endpoint", "addr=192.0.2.50:47800  seen=ahora"]], "cambios": []}]}, {"linea": 9, "texto": "Desde ahí el relay es un espejo: todo lo que llega de un lado sale tal cual por el otro. Para el código del punching, el relay es \"una dirección más\" del otro equipo: los mismos PING y PONG, ahora sí con respuesta. Conectado por el relay.", "ms": 4200, "detalle": "✓ conectado por el relay (ida y vuelta confirmada)", "anotaciones": {}, "archivo": "core/relay/relay.go", "codigo": ["func (s *Server) Serve(conn Conn) error {", "    for {", "        n, from, _ := conn.ReadFromUDPAddrPort(buf)", "        pkt := buf[:n]", "        if isBind(pkt) {", "            conn.WriteToUDPAddrPort(s.bind(...), from)", "            continue", "        }", "        if to, ok := s.route(from, n); ok {   // el otro lado", "            conn.WriteToUDPAddrPort(pkt, to)  // sin tocarlo", "        }", "    }", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "ok"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": "ok"}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "ok"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "relay", "tipo": "relay"}, {"de": "pc", "via": ["natB"], "a": "relay", "tipo": "relay", "etq": "por el relay · RTT 294 ms"}], "paquetes": [{"tipo": "ping", "etq": "PING", "ruta": ["cli", "natA", "relay", "natB", "pc"], "espera": 0}, {"tipo": "ping", "etq": "PONG", "ruta": ["pc", "natB", "relay", "natA", "cli"], "espera": 1300, "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "31,5 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"], ["relay#endpoint", "addr=192.0.2.50:47800  seen=ahora"]], "cambios": []}]}, {"linea": 2, "texto": "Y por ahí pasan QUIC y SSH, igual que en el caso A. El relay reenvía bytes que NO puede leer: el cifrado es de punta a punta entre los dos equipos. Solo ve tamaños, tiempos y dos direcciones.", "ms": 5600, "detalle": "terminal abierta · 1 MB de ida y vuelta por el relay: idéntico bit a bit", "anotaciones": {}, "archivo": "core/punch/session.go", "codigo": ["// UseRelay: el relay pasa a ser un candidato más del peer.", "func (s *Session) UseRelay(addr netip.AddrPort, bind []byte) {", "    s.relay, s.relayBind = addr, bind", "    s.remote = append(s.remote, addr)", "    go func() {                       // BIND puede perderse: UDP", "        for i := 0; i < 4; i++ {", "            s.sock().WriteToUDPAddrPort(bind, addr)", "            time.Sleep(250 * time.Millisecond)", "        }", "    }()", "    go s.punchLoop(0)                 // PING también al relay", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "ok"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": "ok"}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": "ok"}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "relay", "tipo": "relay"}, {"de": "pc", "via": ["natB"], "a": "relay", "tipo": "relay", "etq": "por el relay · RTT 294 ms"}], "paquetes": [{"tipo": "quic", "etq": "QUIC { SSH { … } }", "ruta": ["cli", "natA", "relay", "natB", "pc"], "espera": 0}, {"tipo": "quic", "etq": "QUIC { SSH { … } }", "ruta": ["pc", "natB", "relay", "natA", "cli"], "espera": 1400, "dy": 26}]}, {"tipo": "valor", "nombre": "t", "valor": "34,5 s", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"], ["relay#launch", "until=+120 s  (candado)"], ["relay#endpoint", "addr=192.0.2.50:47800  seen=ahora"]], "cambios": []}]}, {"linea": 4, "texto": "Cuando se acaban las sesiones, el relay espera 10 minutos, BORRA su fila de la tabla (para que nadie reciba una dirección muerta) y termina. Fargate cobra por segundo: apagado cuesta 0. La próxima vez que haga falta, se repite el arranque.", "ms": 4200, "detalle": "medido: arrancó 16:07:24, se apagó 16:18:35, código de salida 0", "anotaciones": {}, "archivo": "relay/main.go", "codigo": ["case <-tick.C:                       // cada 30 s", "    srv.Sweep()                      // olvida sesiones sin tráfico", "    n, _, _, idle := srv.Stats()", "    if *idleExit > 0 && n == 0 && idle > *idleExit {", "        retire()                     // DeleteItem relay#endpoint", "        log.Info(\"sin sesiones: me apago\", \"tras\", idle)", "        return                       // la tarea de Fargate termina", "    }", "    announce()                       // latido"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": [{"tipo": "aws", "etq": "DeleteItem relay#endpoint", "ruta": ["relay", "ddb"], "espera": 0, "dy": -38}]}, {"tipo": "valor", "nombre": "t", "valor": "+10 min sin uso", "cambio": true}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}, {"linea": null, "texto": "Resumen. Señalización = API Gateway + Lambda + DynamoDB: siempre encendida, solo pasa mensajes chicos, cuesta centavos al mes. Camino directo: gratis y rápido, es el caso normal. Relay en Fargate: solo si lo directo falla; ~25 s la primera vez (arranque en frío), ~7 s si ya está corriendo, y se apaga solo.", "ms": 8000, "detalle": null, "anotaciones": {}, "archivo": "signaling/terraform/modules/relay/main.tf", "codigo": ["resource \"aws_ecr_repository\" \"relay\"       { ... }  # la imagen", "resource \"random_password\" \"secreto\"        { ... }  # Lambda ↔ relay", "resource \"aws_security_group\" \"relay\"       { ... }  # UDP 47800", "resource \"aws_ecs_cluster\" \"relay\"          { ... }", "resource \"aws_ecs_task_definition\" \"relay\"  {        # 0,25 vCPU", "  requires_compatibilities = [\"FARGATE\"]             # IP pública", "  ...                                                # sin NLB", "}", "resource \"aws_iam_role_policy\" \"lanzar\" {            # a la Lambda:", "  ...  actions = [\"ecs:RunTask\"]  ...                # solo esta tarea", "}"], "widgets": [{"tipo": "diagrama", "nombre": "red", "ancho": 824, "alto": 486, "nodos": [{"id": "stun", "etq": "STUN", "sub": "público (Google)", "x": 100, "y": 64, "w": 140}, {"id": "apigw", "etq": "API Gateway", "sub": "WebSocket", "x": 318, "y": 72, "tipo": "aws"}, {"id": "lambda", "etq": "Lambda", "sub": "señalización", "x": 486, "y": 72, "tipo": "aws"}, {"id": "ddb", "etq": "DynamoDB", "sub": "1 tabla", "x": 706, "y": 72, "tipo": "aws", "w": 118}, {"id": "relay", "etq": "Fargate", "sub": "rda-relay :47800", "x": 540, "y": 186, "tipo": "aws", "w": 144, "estado": "apagado"}, {"id": "ecr", "etq": "ECR", "sub": "imagen", "x": 720, "y": 186, "tipo": "aws", "w": 90}, {"id": "cli", "etq": "Cliente", "sub": "celular / rda ssh", "x": 86, "y": 392, "w": 148, "estado": ""}, {"id": "natA", "etq": "NAT", "x": 226, "y": 392, "tipo": "nat", "estado": ""}, {"id": "natB", "etq": "NAT", "x": 600, "y": 392, "tipo": "nat", "estado": ""}, {"id": "pc", "etq": "PC", "sub": "rda-agent", "x": 740, "y": 392, "w": 124, "estado": ""}], "grupos": [{"x": 238, "y": 14, "w": 572, "h": 230, "etq": "AWS · us-east-1"}], "enlaces": [{"de": "pc", "via": ["natB"], "a": "apigw", "tipo": "ws"}, {"de": "cli", "via": ["natA"], "a": "apigw", "tipo": "ws"}], "paquetes": []}, {"tipo": "dict", "nombre": "DynamoDB", "filas": [["dev#pc-casa", "token_hash=9f2c…  conn=Xk3a"], ["dev#celular", "token_hash=4be1…  conn=Qz8p"]], "cambios": []}]}], "estilo": "editor"};
+const Q = ESCENA.cuadros;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const reanimar = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
+let i = 0, timer = null, primera = true, el_arbol = null;
+
+$("titulo").textContent = ESCENA.titulo;
+$("barra").max = Q.length - 1;
+// El panel de código muestra ESCENA.codigo, o el fragmento propio del cuadro (q.codigo, con su
+// q.archivo como título): así una escena puede saltar entre archivos.
+let lineas = [], codigoActual = null, codigoClave = null;
+if (ESCENA.estilo === "editor") document.body.classList.add("editor");
+// Coloreado simple (comentarios, strings, palabras clave, números, llamadas): sirve para Go, Python y HCL.
+const TOKENS = /(\/\/.*$|#.*$)|("(?:[^"\\]|\\.)*"|`[^`]*`)|\b(func|return|if|else|for|range|switch|case|default|select|go|var|const|type|struct|defer|continue|break|def|import|resource|module|data|variable|output)\b|\b(nil|true|false|None|True|False|\d[\w.]*)\b|([A-Za-z_]\w*)(?=\()|\b(string|int|int64|bool|error|byte|time|context|netip|json|http|hmac|sha256|fmt)\b/g;
+function pintar(l) {
+  let out = "", ult = 0;
+  for (const m of l.matchAll(TOKENS)) {
+    const cls = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : m[4] ? "n" : m[5] ? "f" : "t";
+    out += esc(l.slice(ult, m.index)) + `<span class="tk-${cls}">${esc(m[0])}</span>`;
+    ult = m.index + m[0].length;
+  }
+  return out + esc(l.slice(ult));
+}
+function ponerCodigo(codigo, archivo) {
+  const clave = (archivo || "") + "\n" + codigo.join("\n");
+  if (clave === codigoClave) return;
+  codigoClave = clave; codigoActual = codigo;
+  $("codigoTit").textContent = archivo || "Código";
+  for (const d of lineas) d.remove();
+  lineas = codigo.map((l, n) => {
+    const d = document.createElement("div");
+    d.className = "ln";
+    d.innerHTML = `<span class="num">${n + 1}</span><span class="src">${pintar(l)}</span><span class="marca"></span><span class="anot"></span>`;
+    $("code").appendChild(d);
+    return d;
+  });
+}
+ponerCodigo(ESCENA.codigo || [], ESCENA.archivo);
+
+// ---- widgets: cada uno se crea una vez (por nombre) y después solo se actualiza
+const vivos = new Map();
+
+function crear(w) {
+  const el = document.createElement("div");
+  el.className = "w entra " + w.tipo;
+  if (w.tipo === "valor") el.innerHTML = `<span class="k">${esc(w.nombre)} = </span><span class="v"></span>`;
+  if (w.tipo === "arreglo") el.innerHTML = `<div class="arr"><span class="k">${esc(w.nombre)}</span>` +
+      `<div class="celdas"><div class="ptr">▲</div></div><span class="etq"></span></div>`;
+  if (w.tipo === "grilla") el.innerHTML = `<span class="k">${esc(w.nombre)}</span><div class="cont"><table class="tabla"></table><span class="etq"></span></div>`;
+  if (w.tipo === "lista") el.innerHTML = `<svg class="ll"><defs><marker id="pt-${w.nombre}" viewBox="0 0 10 10" refX="9" refY="5"
+      markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker></defs>
+      <g class="flechas"></g><g class="nodos"></g><g class="etqs"></g></svg>`;
+  if (w.tipo === "arbol") el.innerHTML = `<svg class="arb"><g class="aristas"></g><g class="nodos"></g><g class="niveles"></g></svg>`;
+  if (w.tipo === "grafo") el.innerHTML = `<div class="nombre">${esc(w.nombre)}</div><svg class="grafo"><defs>` +
+    ["g", "v", "a"].map(k => `<marker id="pf${k}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="pf${k}"></path></marker>`).join("") +
+    `</defs><g class="aristas"></g><g class="nodos"></g></svg>`;
+  if (w.tipo === "arbol_bin") el.innerHTML = `<svg class="bin"><g class="aristas"></g><g class="nodos"></g><g class="etqs"></g></svg>`;
+  if (w.tipo === "pila") el.innerHTML = `<div class="pila-llamadas"><span class="k">pila</span><div class="items"></div></div>`;
+  if (w.tipo === "diagrama") el.innerHTML = `<svg class="dg" viewBox="0 0 ${w.ancho || 760} ${w.alto || 430}">` +
+    `<g class="grupos"></g><g class="enlaces"></g><g class="nodos"></g><g class="paquetes"></g></svg>`;
+  if (w.tipo === "dict") el.innerHTML = `<div><span class="k">${esc(w.nombre)}</span> <span class="v vacio">= {}</span></div><div class="filas"></div>`;
+  el._celdas = []; el._filas = new Map();
+  return el;
+}
+
+function actualizarValor(el, w) {
+  const v = el.querySelector(".v");
+  if (v.textContent !== w.valor) { v.textContent = w.valor; if (!primera) reanimar(v, "pop"); }
+  el.classList.toggle("cambio", !!w.cambio);
+}
+
+function actualizarArreglo(el, w) {
+  const cont = el.querySelector(".celdas"), ptr = el.querySelector(".ptr");
+  // Si cambió el contenido entero (otra palabra, otra lista), las celdas se rehacen.
+  const firma = w.items.length + "|" + w.etiquetas.join(",");
+  const rehacer = el._firma !== firma;
+  if (rehacer) {
+    el._celdas.forEach(c => c.remove());
+    el._celdas = w.items.map(() => {
+      const c = document.createElement("div");
+      c.className = "ca" + (primera ? "" : " entra");
+      c.innerHTML = `<span class="ix"></span><span class="t"></span>`;
+      cont.insertBefore(c, ptr);
+      return c;
+    });
+    el._firma = firma;
+  }
+  w.items.forEach((it, n) => {
+    const c = el._celdas[n];
+    c.querySelector(".ix").textContent = w.etiquetas[n] ?? n;
+    const t = c.querySelector(".t");
+    const cambio = w.cambios.includes(n);
+    if (t.textContent !== it) { t.textContent = it; if (cambio && !primera && !rehacer) reanimar(c, "pop"); }
+    c.classList.toggle("cambio", cambio);
+    c.classList.toggle("actual", w.indice != null && n === w.indice && !cambio);
+    c.classList.toggle("hecha", w.indice != null && n < w.indice && w.hechas !== false);
+    c.classList.toggle("activo", w.activos.includes(n) && !cambio);
+    c.classList.toggle("ventana", w.corte != null && n < w.corte && !cambio);   // mitad izquierda del corte
+    c.style.borderLeft = (w.corte != null && n === w.corte) ? "3px solid #9a6700" : "";
+    c.style.borderRight = (w.corte != null && w.corte === w.items.length && n === w.items.length - 1)
+      ? "3px solid #9a6700" : "";
+  });
+  if (w.indice == null || !el._celdas.length) { ptr.style.opacity = 0; }
+  else {
+    if (rehacer) { ptr.style.transition = "none"; }
+    ptr.style.opacity = 1;
+    if (w.indice >= el._celdas.length) {
+      const u = el._celdas[el._celdas.length - 1];
+      ptr.style.left = (u.offsetLeft + u.offsetWidth + 26) + "px"; ptr.textContent = "▲ fin"; ptr.classList.add("fin");
+    } else {
+      const c = el._celdas[w.indice];
+      ptr.style.left = (c.offsetLeft + c.offsetWidth / 2) + "px"; ptr.textContent = "▲"; ptr.classList.remove("fin");
+    }
+    if (rehacer) { void ptr.offsetWidth; ptr.style.transition = ""; }
+  }
+  // Varios punteros (izq, der): una flecha con nombre por cada uno, que se desliza.
+  el._ptrs = el._ptrs || new Map();
+  const vivosP = new Set();
+  for (const [nom, idx] of (w.punteros || [])) {
+    vivosP.add(nom);
+    let p = el._ptrs.get(nom);
+    if (!p) {
+      p = document.createElement("div");
+      p.className = "ptr ptrn";
+      p.innerHTML = `▲<br><span>${esc(nom)}</span>`;
+      cont.appendChild(p); el._ptrs.set(nom, p);
+    }
+    const c = el._celdas[idx];
+    if (c) p.style.left = (c.offsetLeft + c.offsetWidth / 2) + "px";
+  }
+  for (const [nom, p] of el._ptrs) if (!vivosP.has(nom)) { p.remove(); el._ptrs.delete(nom); }
+  // Si varios punteros caen en la misma celda, se muestra una flecha con todos los nombres.
+  const porCelda = new Map();
+  for (const [nom, idx] of (w.punteros || [])) porCelda.set(idx, [...(porCelda.get(idx) || []), nom]);
+  for (const [nom, idx] of (w.punteros || [])) {
+    const grupo = porCelda.get(idx), p = el._ptrs.get(nom);
+    p.style.opacity = grupo[0] === nom ? 1 : 0;
+    p.querySelector("span").textContent = grupo[0] === nom ? grupo.join(", ") : nom;
+  }
+  // Etiquetas que chocan con la anterior bajan una línea.
+  const visibles = [...porCelda.values()].map(g => el._ptrs.get(g[0]))
+    .sort((a, b) => parseFloat(a.style.left) - parseFloat(b.style.left));
+  let finAnt = -1e9, bajoAnt = false;
+  for (const p of visibles) {
+    const span = p.querySelector("span"), x = parseFloat(p.style.left), w2 = span.offsetWidth / 2;
+    const bajo = !bajoAnt && x - w2 < finAnt + 4;
+    span.style.position = "relative"; span.style.top = bajo ? "12px" : "0";
+    finAnt = x + w2; bajoAnt = bajo;
+  }
+  const idxs = (w.punteros || []).map(([, idx]) => idx);
+  // Zona teñida: entre izq y der si existen; si no, entre el menor y el mayor puntero.
+  const pm = Object.fromEntries(w.punteros || []);
+  let lo = Math.min(...idxs), hi = Math.max(...idxs);
+  for (const [a, b] of [["izq", "der"], ["l", "r"], ["left", "right"], ["inicio", "fin"]])
+    if (a in pm && b in pm) { lo = pm[a]; hi = pm[b]; break; }
+  el._celdas.forEach((c, n) => {
+    if (idxs.includes(n) && !w.cambios.includes(n)) c.classList.add("actual");
+    c.classList.toggle("ventana", idxs.length >= 2 && n > lo && n < hi);   // entre los punteros
+    const binaria = ["medio", "mid", "m"].some(k => k in pm);
+    c.classList.toggle("descartada", binaria && (n < lo || n > hi));       // mitad descartada
+  });
+  el.querySelector(".etq").textContent = w.etiqueta || "";
+}
+
+// ---- lista enlazada (SVG): nodos fijos, flechas .next, punteros como etiquetas que se deslizan
+const LL = {W: 54, H: 36, PX: 100, ETQ: 46, FILA: 46 + 36 + 62};
+const honduraArco = (ax, bx) => 14 + 9 * Math.min(Math.max(1, Math.round(Math.abs(bx - ax) / LL.PX)), 4);
+function actualizarLista(el, w) {
+  const svg = el.querySelector("svg"), cmin = w.col_min || 0;
+  svg.setAttribute("width", (w.n_cols || 1) * LL.PX + 40);
+  const extra = w.con_random ? 56 : 0, ultima = (w.n_filas || 1) - 1;
+  svg.setAttribute("height", (w.n_filas || 1) * LL.FILA + 10 + extra);
+  const cx = col => 20 + (col - cmin) * LL.PX + LL.W / 2;
+  const top = fila => 10 + extra + fila * LL.FILA + LL.ETQ;
+  const pos = {};
+  w.nodos.forEach(n => pos[n.id] = [cx(n.col), top(n.fila)]);
+  const apuntados = new Set(w.punteros.map(p => p[1]));
+  // nodos
+  const gN = svg.querySelector(".nodos");
+  el._nodos = el._nodos || new Map();
+  const vivos = new Set();
+  for (const n of w.nodos) {
+    vivos.add(n.id);
+    let g = el._nodos.get(n.id);
+    if (!g) {
+      g = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      g.innerHTML = `<rect rx="7" width="${LL.W}" height="${LL.H}"></rect><text text-anchor="middle" dominant-baseline="central"></text>`;
+      if (!primera) g.classList.add("entra");
+      gN.appendChild(g); el._nodos.set(n.id, g);
+    }
+    const [x, y] = pos[n.id];
+    g.setAttribute("transform", `translate(${x - LL.W / 2},${y})`);
+    g.querySelector("text").setAttribute("x", LL.W / 2); g.querySelector("text").setAttribute("y", LL.H / 2);
+    g.querySelector("text").textContent = n.val;
+    g.setAttribute("class", "nodo" + (w.cambios.includes(n.id) ? " cambio" : apuntados.has(n.id) ? " apuntado" : ""));
+  }
+  for (const [id, g] of el._nodos) if (!vivos.has(id)) { g.remove(); el._nodos.delete(id); }
+  // flechas (se rehacen; las que cambiaron aparecen con fundido)
+  const gF = svg.querySelector(".flechas"); gF.innerHTML = "";
+  for (const [o, dst] of Object.entries(w.enlaces)) {
+    if (!(o in pos)) continue;
+    const [ax, at] = pos[o], ya = at + LL.H / 2, cambio = w.cambios.includes(o);
+    if (dst === null) {
+      const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      t.setAttribute("x", ax + LL.W / 2 + 6); t.setAttribute("y", ya); t.setAttribute("dominant-baseline", "central");
+      t.setAttribute("class", "nulo" + (cambio && !primera ? " entra" : "")); t.textContent = "∅";
+      gF.appendChild(t); continue;
+    }
+    if (!(dst in pos)) continue;
+    const [bx, bt] = pos[dst];
+    let dpath;
+    if (bt === at && bx > ax && bx - ax <= LL.PX + 1) dpath = `M${ax + LL.W / 2},${ya} L${bx - LL.W / 2 - 2},${ya}`;
+    else if (bt === at) { const yb = at + LL.H + honduraArco(ax, bx); dpath = `M${ax - 8},${at + LL.H} L${ax - 8},${yb} L${bx + 8},${yb} L${bx + 8},${at + LL.H + 2}`; }
+    else dpath = `M${ax},${bt > at ? at + LL.H : at} L${bx},${bt > at ? bt - 2 : bt + LL.H + 2}`;
+    const pth = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pth.setAttribute("d", dpath); pth.setAttribute("marker-end", `url(#pt-${w.nombre})`);
+    pth.setAttribute("class", "enlace" + (cambio ? " cambio" : "") + (cambio && !primera ? " entra" : ""));
+    gF.appendChild(pth);
+  }
+  // flechas random: moradas, punteadas, por arriba (primera fila) o por abajo (última)
+  const filaDe = Object.fromEntries(w.nodos.map(n => [n.id, n.fila]));
+  for (const [o, dst] of Object.entries(w.randoms || {})) {
+    if (!(o in pos) || !(dst in pos)) continue;
+    const [ax, at] = pos[o], [bx, bt] = pos[dst];
+    const abajo = filaDe[o] === ultima && filaDe[o] > 0;
+    const h = 16 + 9 * Math.min(Math.max(1, Math.round(Math.abs(bx - ax) / LL.PX)), 4);
+    const y0 = abajo ? at + LL.H : at, y1 = abajo ? bt + LL.H : bt;
+    const ym = abajo ? Math.max(at, bt) + LL.H + h : Math.min(at, bt) - h;
+    const x1 = o === dst ? ax + 20 : bx + 14;
+    const pth = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    pth.setAttribute("d", `M${ax + 6},${y0} L${ax + 6},${ym} L${x1},${ym} L${x1},${y1 + (abajo ? 2 : -2)}`);
+    pth.setAttribute("marker-end", `url(#pt-${w.nombre})`);
+    const nueva = (w.randoms_cambio || []).includes(o);
+    pth.setAttribute("class", "random" + (nueva && !primera ? " entra" : ""));
+    gF.appendChild(pth);
+  }
+  // etiquetas de punteros (persisten por nombre: se deslizan con transición)
+  const gE = svg.querySelector(".etqs");
+  el._etqs = el._etqs || new Map();
+  const apil = {}, vivasE = new Set();
+  for (const [nom, id] of w.punteros) {
+    vivasE.add(nom);
+    const k = apil[id] = (apil[id] ?? -1) + 1;
+    let t = el._etqs.get(nom);
+    if (!t) {
+      t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      t.setAttribute("class", "etqp"); t.setAttribute("text-anchor", "middle"); t.textContent = nom;
+      gE.appendChild(t); el._etqs.set(nom, t);
+    }
+    const [x, y] = pos[id];
+    const sube = filaDe[id] === 0 ? extra : 0;   // primera fila: por encima de los arcos random
+    t.style.transform = `translate(${x}px, ${y - 8 - sube - 14 * k}px)`;
+    t.textContent = (k === 0 ? "▼ " : "") + nom;
+  }
+  for (const [nom, t] of el._etqs) if (!vivasE.has(nom)) { t.remove(); el._etqs.delete(nom); }
+}
+
+// ---- árbol de llamadas (SVG): posiciones fijas; el estado de cada nodo cambia con transición
+const ARB = {NIVEL: 80, H: 40, NS: "http://www.w3.org/2000/svg"};
+function actualizarArbol(el, w) {
+  const svg = el.querySelector("svg"), niveles = w.niveles || {};
+  const medidor = document.createElement("canvas").getContext("2d");
+  medidor.font = "13px ui-monospace, monospace";
+  const largo = Math.max(72, ...w.nodos.map(n => Math.max(medidor.measureText(n.etiqueta).width,
+                                                           medidor.measureText(n.llamada || "").width * 0.85) + 24));
+  el._hw = Math.max(el._hw || 0, largo);
+  const hw = el._hw, x0 = Object.keys(niveles).length ? 118 : 8;
+  svg.setAttribute("width", x0 + (w.n_hojas || 1) * hw + 10);
+  svg.setAttribute("height", 20 + (w.n_niveles || 1) * ARB.NIVEL);
+  const centro = n => [x0 + n.x * hw + hw / 2, 18 + n.prof * ARB.NIVEL];
+  const porId = Object.fromEntries(w.nodos.map(n => [n.id, n]));
+  const camino = new Set(w.nodos.filter(n => n.estado === "actual" || n.estado === "en_pila").map(n => n.id));
+  // aristas y textos de rama (se rehacen)
+  const gA = svg.querySelector(".aristas"); gA.innerHTML = "";
+  for (const n of w.nodos) {
+    if (!n.padre || !(n.padre in porId)) continue;
+    const [px, py] = centro(porId[n.padre]), [cx, cy] = centro(n);
+    const ln = document.createElementNS(ARB.NS, "line");
+    ln.setAttribute("x1", px); ln.setAttribute("y1", py + ARB.H); ln.setAttribute("x2", cx); ln.setAttribute("y2", cy);
+    ln.setAttribute("class", "arista " + (n.estado === "futuro" ? "futuro" : camino.has(n.id) ? "camino" : "hecha"));
+    gA.appendChild(ln);
+    if (n.rama) {
+      const t = document.createElementNS(ARB.NS, "text");
+      t.setAttribute("x", (px + cx) / 2); t.setAttribute("y", (py + ARB.H + cy) / 2);
+      t.setAttribute("class", "rama" + (camino.has(n.id) ? " camino" : ""));
+      t.setAttribute("text-anchor", "middle"); t.setAttribute("dominant-baseline", "central");
+      t.textContent = n.rama; gA.appendChild(t);
+    }
+  }
+  // nodos (persisten por id)
+  const gN = svg.querySelector(".nodos");
+  el._nodosA = el._nodosA || new Map();
+  for (const n of w.nodos) {
+    let g = el._nodosA.get(n.id);
+    if (!g) {
+      g = document.createElementNS(ARB.NS, "g");
+      g.innerHTML = `<rect rx="7"></rect><text class="llam" text-anchor="middle" dominant-baseline="central"></text>` +
+                    `<text class="cont" text-anchor="middle" dominant-baseline="central"></text>` +
+                    `<text class="espera" dominant-baseline="central"></text>`;
+      gN.appendChild(g); el._nodosA.set(n.id, g);
+    }
+    const llam = n.estado === "futuro" ? "" : (n.llamada || "");
+    const [cx, cy] = centro(n);
+    const ancho = (n.etiqueta || llam) ? Math.max(34, medidor.measureText(n.etiqueta).width + 14,
+                                                 medidor.measureText(llam).width * 0.85 + 12) : 24;
+    const r = g.querySelector("rect"), tl = g.querySelector(".llam"), tc = g.querySelector(".cont"), te = g.querySelector(".espera");
+    r.setAttribute("x", cx - ancho / 2); r.setAttribute("y", cy); r.setAttribute("width", ancho); r.setAttribute("height", ARB.H);
+    tl.setAttribute("x", cx); tl.setAttribute("y", cy + 11); tl.textContent = llam;
+    tc.setAttribute("x", cx); tc.setAttribute("y", cy + (llam ? 27 : ARB.H / 2)); tc.textContent = n.etiqueta;
+    te.setAttribute("x", cx + ancho / 2 + 5); te.setAttribute("y", cy + 11); te.textContent = n.pausa ? `espera L${n.pausa}` : (n.retorno || "");
+    // lo que devolvió va justo debajo del nodo (al lado chocaría con el hermano)
+    const ret = !n.pausa && !!n.retorno;
+    te.setAttribute("x", ret ? cx : cx + ancho / 2 + 5);
+    te.setAttribute("y", ret ? cy + ARB.H + 9 : cy + 11);
+    te.setAttribute("text-anchor", ret ? "middle" : "start");
+    te.classList.toggle("ret", ret);
+    const resultado = w.hojas_resultado && (n.resultado ?? n.hoja) && n.estado === "terminado";
+    g.setAttribute("class", "nodoA " + n.estado + (resultado ? " resultado" : ""));
+  }
+  const gV = svg.querySelector(".niveles"); gV.innerHTML = "";
+  for (const [k, texto] of Object.entries(niveles)) {
+    const t = document.createElementNS(ARB.NS, "text");
+    t.setAttribute("x", 0); t.setAttribute("y", 18 + Number(k) * ARB.NIVEL + ARB.H / 2);
+    t.setAttribute("dominant-baseline", "central"); t.setAttribute("class", "nivel"); t.textContent = texto;
+    gV.appendChild(t);
+  }
+}
+
+// ---- árbol binario de datos: si cambia la forma, los nodos se deslizan (animación propia,
+// para que las aristas sigan a los nodos durante el movimiento)
+const BIN = {PX: 54, NV: 74, R: 19, NS: "http://www.w3.org/2000/svg"};
+function actualizarArbolBin(el, w) {
+  const svg = el.querySelector("svg");
+  svg.setAttribute("width", (w.n_x || 1) * BIN.PX + 40);
+  svg.setAttribute("height", 40 + (w.n_prof || 1) * BIN.NV);
+  const destino = {};
+  w.nodos.forEach(n => destino[n.id] = [20 + n.x * BIN.PX + BIN.R, 34 + n.prof * BIN.NV]);
+  const origen = el._pos || destino;
+  const dur = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--dur")) || 380;
+  const t0 = performance.now();
+  cancelAnimationFrame(el._raf || 0);
+  const dibujar = t => {
+    const pos = {};
+    for (const id in destino) {
+      const a = origen[id] || destino[id], b = destino[id];
+      // en arco: hacia la izquierda por arriba, hacia la derecha por abajo (no se tapan al cruzarse)
+      const arco = Math.sin(Math.PI * t) * 30 * Math.sign(b[0] - a[0]);
+      pos[id] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t + arco];
+    }
+    el._pos = pos;
+    const gA = svg.querySelector(".aristas");
+    gA.innerHTML = w.aristas.filter(([p, h]) => pos[p] && pos[h]).map(([p, h]) =>
+      `<line x1="${pos[p][0]}" y1="${pos[p][1]}" x2="${pos[h][0]}" y2="${pos[h][1]}"></line>`).join("");
+    const apuntados = new Set(w.punteros.map(p => p[1]));
+    svg.querySelector(".nodos").innerHTML = w.nodos.map(n => {
+      const [x, y] = pos[n.id], cls = w.cambios.includes(n.id) ? "cambio" : apuntados.has(n.id) ? "apuntado" : "";
+      return `<g class="nb ${cls}"><circle cx="${x}" cy="${y}" r="${BIN.R}"></circle>` +
+             `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central">${esc(n.val)}</text></g>`;
+    }).join("");
+    const apil = {};
+    svg.querySelector(".etqs").innerHTML = w.punteros.filter(([, id]) => pos[id]).map(([nom, id]) => {
+      const k = apil[id] = (apil[id] ?? -1) + 1, [x, y] = pos[id];
+      return `<text class="etqp" x="${x}" y="${y - BIN.R - 5 - 13 * k}" text-anchor="middle">${esc(nom)}</text>`;
+    }).join("");
+  };
+  const paso = ahora => {
+    const t = primera ? 1 : Math.min(1, (ahora - t0) / dur), s = t * t * (3 - 2 * t);
+    dibujar(s);
+    if (t < 1) el._raf = requestAnimationFrame(paso);
+  };
+  paso(t0);
+}
+
+// ---- grafo: posiciones fijas; los colores cambian con transición CSS
+const GRF = {PX: 80, NV: 78, R: 20};
+function actualizarGrafo(el, w) {
+  const svg = el.querySelector("svg");
+  svg.setAttribute("width", (w.n_x || 1) * GRF.PX + 40);
+  svg.setAttribute("height", 30 + (w.n_prof || 1) * GRF.NV);
+  const pos = {};
+  w.nodos.forEach(n => pos[n.id] = [20 + n.x * GRF.PX + GRF.R, 34 + n.prof * GRF.NV]);
+  const desc = new Set(w.descubre.map(([u, v]) => u + "→" + v));
+  const exa = w.examinada ? w.examinada.join("→") : null;
+  const linea = (u, v) => {
+    const [ax, ay] = pos[u], [bx, by] = pos[v], L = Math.hypot(bx - ax, by - ay) || 1;
+    const ux = (bx - ax) / L, uy = (by - ay) / L;
+    return [ax + ux * GRF.R, ay + uy * GRF.R, bx - ux * (GRF.R + 3), by - uy * (GRF.R + 3)];
+  };
+  const dir = w.dirigido !== false;
+  svg.querySelector(".aristas").innerHTML = w.aristas.filter(([u, v]) => pos[u] && pos[v]).map(([u, v]) => {
+    const k = u + "→" + v, kr = v + "→" + u;
+    const esExa = k === exa || (!dir && kr === exa), esDesc = desc.has(k) || (!dir && desc.has(kr));
+    const cls = esExa ? "a" : esDesc ? "v" : "g";
+    const [x1, y1, x2, y2] = linea(u, v);
+    return `<line class="ar ${cls}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"${dir ? ` marker-end="url(#pf${cls})"` : ""}></line>`;
+  }).join("");
+  const vis = new Set(w.visitados), fr = new Set(w.frontera);
+  svg.querySelector(".nodos").innerHTML = w.nodos.map(n => {
+    const des = new Set(w.descartados || []);
+    const cls = [n.id === w.actual ? "actual" : "", vis.has(n.id) ? "visitado" : "", des.has(n.id) ? "descartado" : "",
+                 fr.has(n.id) ? "frontera" : ""].join(" ");
+    const [x, y] = pos[n.id];
+    return `<g class="ng ${cls}"><circle cx="${x}" cy="${y}" r="${GRF.R}"></circle>` +
+           `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central">${esc(n.etq ?? n.id)}</text></g>`;
+  }).join("") + (() => {
+    const apil = {};
+    return (w.punteros || []).filter(([, id]) => pos[id]).map(([nom, id]) => {
+      const k = apil[id] = (apil[id] ?? -1) + 1, [x, y] = pos[id];
+      return `<text class="etqp" x="${x}" y="${y - GRF.R - 5 - 13 * k}" text-anchor="middle">${esc(nom)}</text>`;
+    }).join("");
+  })();
+}
+
+// Diagrama: los nodos tienen posición fija (x, y = centro). Los paquetes viajan por "ruta" (lista
+// de ids de nodo); con "pierde" se detienen en ese nodo y quedan marcados con ✗.
+function actualizarDiagrama(el, w) {
+  const svg = el.querySelector("svg"), pos = {}, tam = {};
+  for (const n of w.nodos) {
+    pos[n.id] = [n.x, n.y];
+    tam[n.id] = n.tipo === "nat" ? [n.w || 24, n.h || 104] : [n.w || 132, n.h || 54];
+  }
+  svg.querySelector(".grupos").innerHTML = (w.grupos || []).map(g =>
+    `<g class="grupo"><rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="12"></rect>` +
+    `<text x="${g.x + 12}" y="${g.y + 17}">${esc(g.etq || "")}</text></g>`).join("");
+  // un enlace puede pasar por otros nodos ("via"); cada paquete deja además una guía punteada
+  // bajo su ruta, así siempre viaja sobre una línea visible
+  const puntos = ids => ids.filter(id => pos[id]).map(id => pos[id].join(",")).join(" ");
+  svg.querySelector(".enlaces").innerHTML =
+    (w.paquetes || []).map(p => `<polyline class="guia" points="${puntos(p.ruta)}"></polyline>`).join("") +
+    (w.enlaces || []).filter(e => pos[e.de] && pos[e.a]).map(e => {
+      const ids = [e.de, ...(e.via || []), e.a].filter(id => pos[id]);
+      const [ax, ay] = pos[ids[ids.length - 2]], [bx, by] = pos[e.a];
+      const etq = e.etq ? `<text class="etqe" x="${(ax + bx) / 2}" y="${(ay + by) / 2 - 9}" text-anchor="middle">${esc(e.etq)}</text>` : "";
+      return `<polyline class="enlace ${e.tipo || ""}" points="${puntos(ids)}"></polyline>${etq}`;
+    }).join("");
+  svg.querySelector(".nodos").innerHTML = w.nodos.map(n => {
+    const [x, y] = pos[n.id], [a, h] = tam[n.id], nat = n.tipo === "nat";
+    const t = nat ? `<text class="t" x="${x}" y="${y + h / 2 + 15}" text-anchor="middle">${esc(n.etq || "")}</text>`
+                  : `<text class="t" x="${x}" y="${y + (n.sub ? -3 : 5)}" text-anchor="middle">${esc(n.etq || "")}</text>` +
+                    (n.sub ? `<text class="s" x="${x}" y="${y + 15}" text-anchor="middle">${esc(n.sub)}</text>` : "");
+    return `<g class="nodo ${n.tipo || ""} ${n.estado || ""}"><rect x="${x - a / 2}" y="${y - h / 2}" width="${a}" height="${h}" rx="${nat ? 6 : 9}"></rect>${t}</g>`;
+  }).join("");
+
+  const capa = svg.querySelector(".paquetes");
+  for (const a of capa.getAnimations({ subtree: true })) a.cancel();
+  capa.innerHTML = "";
+  const quieto = document.body.classList.contains("sin-anim") || primera;
+  const NS = "http://www.w3.org/2000/svg";
+  (w.paquetes || []).forEach((p, k) => {
+    let ruta = p.ruta.filter(id => pos[id]);
+    if (p.pierde) ruta = ruta.slice(0, ruta.indexOf(p.pierde) + 1);
+    if (ruta.length < 2) return;
+    const pts = ruta.map(id => pos[id]);
+    const g = document.createElementNS(NS, "g");
+    g.setAttribute("class", `pk ${p.tipo || "senal"} ${p.pierde ? "perdido" : ""}`);
+    const dy = p.dy ?? (k % 2 ? 23 : -13);   // etiquetas alternadas arriba/abajo para que no se pisen
+    g.innerHTML = `<circle r="7.5"></circle><text x="0" y="${dy}" text-anchor="middle">${esc(p.etq || "")}</text>` +
+                  `<text class="x" x="0" y="5" text-anchor="middle">✗</text>`;
+    capa.appendChild(g);
+    const fin = pts[pts.length - 1];
+    // si no se pierde, se detiene en el borde del nodo destino, para no tapar su texto
+    const [px, py] = pts[pts.length - 2], L = Math.hypot(fin[0] - px, fin[1] - py) || 1;
+    const [da, dh] = tam[ruta[ruta.length - 1]], ux = Math.abs(fin[0] - px) / L, uy = Math.abs(fin[1] - py) / L;
+    const borde = Math.min(ux ? da / 2 / ux : Infinity, uy ? dh / 2 / uy : Infinity);
+    const corta = p.pierde ? 0 : Math.min(borde + 11, L * 0.6);
+    const fx = fin[0] - (fin[0] - px) / L * corta, fy = fin[1] - (fin[1] - py) / L * corta;
+    pts[pts.length - 1] = [fx, fy];
+    g.style.transform = `translate(${fx}px, ${fy}px)`;
+    if (quieto) return;
+    let total = 0; const largos = [];
+    for (let j = 1; j < pts.length; j++) { const d = Math.hypot(pts[j][0] - pts[j - 1][0], pts[j][1] - pts[j - 1][1]); largos.push(d); total += d; }
+    let ac = 0;
+    const cuadros = pts.map((pt, j) => { if (j) ac += largos[j - 1]; return { transform: `translate(${pt[0]}px, ${pt[1]}px)`, offset: total ? ac / total : 0 }; });
+    const dur = Math.max(500, Math.min(1500, total * 2.6)) / vel();
+    g.animate(cuadros, { duration: dur, delay: (p.espera || 0) / vel(), easing: "cubic-bezier(.45,0,.25,1)", fill: "backwards" });
+    const x = g.querySelector(".x"), c = g.querySelector("circle");
+    if (p.pierde) {
+      x.animate([{ opacity: 0 }, { opacity: 0, offset: .85 }, { opacity: 1 }], { duration: dur, delay: (p.espera || 0) / vel(), fill: "backwards" });
+      c.animate([{ opacity: 1 }, { opacity: 1, offset: .85 }, { opacity: .35 }], { duration: dur, delay: (p.espera || 0) / vel(), fill: "backwards" });
+    }
+  });
+}
+
+function actualizarPila(el, w) {
+  const cont = el.querySelector(".items"), previos = cont.children.length;
+  cont.innerHTML = w.items.map((it, k) =>
+    (k ? '<span class="sep">→</span>' : "") +
+    `<span class="llamada${k === w.items.length - 1 ? " actual" : ""}${k >= previos && !primera ? " entra" : ""}">${esc(it)}</span>`
+  ).join("");
+}
+
+function actualizarGrilla(el, w) {
+  const tabla = el.querySelector("table");
+  const firma = w.filas.map(f => f.length).join(",") + "|" + (w.bloques || "");
+  if (el._firma !== firma) {
+    const ncols = Math.max(...w.filas.map(f => f.length));
+    let h = "<tr><th></th>" + Array.from({length: ncols}, (_, c) => `<th>${c}</th>`).join("") + "</tr>";
+    w.filas.forEach((f, r) => {
+      h += `<tr><th>${r}</th>` + f.map((_, c) => {
+        const b = w.bloques, cls = [];
+        if (b && c % b === b - 1 && c < f.length - 1) cls.push("bd");
+        if (b && r % b === b - 1 && r < w.filas.length - 1) cls.push("bb");
+        return `<td class="${cls.join(" ")}"></td>`;
+      }).join("") + "</tr>";
+    });
+    tabla.innerHTML = h;
+    el._td = w.filas.map((f, r) => Array.from(tabla.rows[r + 1].cells).slice(1));
+    el._firma = firma;
+  }
+  const cambios = new Set(w.cambios.map(([r, c]) => r + "," + c));
+  w.filas.forEach((f, r) => f.forEach((v, c) => {
+    const td = el._td[r][c];
+    if (td.textContent !== v) { td.textContent = v; if (!primera && cambios.has(r + "," + c)) reanimar(td, "pop"); }
+    const act = w.actual && w.actual[0] === r && w.actual[1] === c;
+    td.classList.toggle("vacia", v === "." || v === "" || v === "0");
+    td.classList.toggle("cambio", cambios.has(r + "," + c));
+    td.classList.toggle("actual", !!act);
+    const plano = r * w.filas[0].length + c;
+    const enZona = w.zona && plano >= w.zona[0] && plano <= w.zona[1];
+    const enCamino = !!w.camino && w.camino.some(([rc, cc]) => rc === r && cc === c);
+    td.classList.toggle("camino", enCamino && !act);
+    td.classList.toggle("cruz", !act && !w.camino && (w.zona ? enZona : (!!w.actual && (w.actual[0] === r || w.actual[1] === c))));
+    td.classList.toggle("descartada", !!w.zona && !enZona && !act);
+    // Marcas (izq, der): bordes de color anidados, por dentro del amarillo de la celda actual.
+    const colores = ["#1a7f37", "#1f6feb", "#8250df"];
+    const sombras = act ? ["inset 0 0 0 3px #e0a800"] : [];
+    (w.marcas || []).forEach(([, rm, cm], k) => {
+      if (rm === r && cm === c) sombras.push(`inset 0 0 0 ${3 * (sombras.length + 1)}px ${colores[k % 3]}`);
+    });
+    td.style.boxShadow = sombras.join(", ");
+  }));
+  const colores = ["#1a7f37", "#1f6feb", "#8250df"];
+  el.querySelector(".etq").innerHTML = esc(w.etiqueta || "") + (w.marcas || []).map(([nom, rm, cm], k) =>
+    `<div style="margin-top:6px"><span style="display:inline-block;width:10px;height:10px;border:3px solid ${colores[k % 3]};vertical-align:middle"></span> ${esc(nom)} = fila ${rm}, col ${cm}</div>`).join("");
+}
+
+function actualizarDict(el, w) {
+  el.querySelector(".filas").classList.toggle("multi", w.filas.length > 3);
+  el.querySelector(".vacio").style.display = w.filas.length ? "none" : "";
+  const cont = el.querySelector(".filas"), presentes = new Set();
+  for (const [k, v] of w.filas) {
+    presentes.add(k);
+    let f = el._filas.get(k);
+    if (!f) {
+      f = document.createElement("div");
+      f.className = "fila" + (primera ? "" : " entra");
+      cont.appendChild(f); el._filas.set(k, f);
+    }
+    const html = `${esc(k)} <span class="flecha">→</span> <b>${esc(v)}</b>`;
+    if (f.innerHTML !== html) f.innerHTML = html;
+    f.classList.toggle("cambio", w.cambios.includes(k));
+    f.classList.toggle("resaltado", w.resaltado === k && !w.cambios.includes(k));
+  }
+  for (const [k, f] of el._filas) if (!presentes.has(k)) { f.remove(); el._filas.delete(k); }
+}
+
+function render() {
+  const q = Q[i];
+  ponerCodigo(q.codigo || ESCENA.codigo || [], q.codigo ? q.archivo : ESCENA.archivo);
+  $("hl").style.opacity = q.linea == null ? 0 : 1;
+  if (q.linea != null) $("hl").style.top = (q.linea * 28) + "px";
+  lineas.forEach((d, n) => {
+    const a = d.querySelector(".anot"), txt = (q.anotaciones || {})[String(n)];
+    if (txt) a.textContent = txt;
+    a.classList.toggle("ver", !!txt);
+    // recursión: llamadas que esperan en esta línea y dónde sigue la llamada activa
+    const m = d.querySelector(".marca");
+    let pausa = (q.pausas || {})[String(n)];
+    const largoCodigo = codigoActual[n].length;
+    // si no cabe al lado del código, la versión corta ("visitar ×3")
+    if (pausa && largoCodigo + pausa.length > 62) pausa = (q.pausas_cortas || {})[String(n)] || pausa;
+    let sigue = q.sigue && q.sigue.linea === n ? q.sigue.llamada : null;
+    if (sigue && largoCodigo + sigue.length > 62) sigue = "";
+    m.innerHTML = (sigue !== null ? `<span class="sigue">▶ sigue ${esc(sigue)}</span>` : "") +
+                  (pausa ? `<span class="espera">← espera: ${esc(pausa)}</span>` : "");
+    d.classList.toggle("con-espera", !!pausa);
+    d.classList.toggle("con-sigue", sigue !== null);
+  });
+  $("detalle").textContent = q.detalle || "";
+  $("detalle").style.opacity = q.detalle ? 1 : 0;
+
+  const presentes = new Set();
+  let anterior = null;
+  // el árbol de llamadas va en su propio panel, abajo y a lo ancho
+  const wArbol = q.widgets.find(w => w.tipo === "arbol");
+  $("arbolPanel").style.display = wArbol ? "" : "none";
+  if (wArbol) {
+    if (!el_arbol) { el_arbol = crear(wArbol); $("arbolCont").appendChild(el_arbol); }
+    actualizarArbol(el_arbol, wArbol);
+  }
+  for (const w of q.widgets) {
+    if (w.tipo === "arbol") continue;
+    presentes.add(w.nombre);
+    let el = vivos.get(w.nombre);
+    if (el && el._tipo !== w.tipo) { el.remove(); vivos.delete(w.nombre); el = null; }  // cambió de tipo
+    if (!el) { el = crear(w); el._tipo = w.tipo; vivos.set(w.nombre, el); }
+    // mantiene el orden de la escena
+    const sig = anterior ? anterior.nextSibling : $("datos").firstChild;
+    if (sig !== el) $("datos").insertBefore(el, sig);
+    anterior = el;
+    if (w.tipo === "valor") actualizarValor(el, w);
+    if (w.tipo === "arreglo") actualizarArreglo(el, w);
+    if (w.tipo === "dict") actualizarDict(el, w);
+    if (w.tipo === "grilla") actualizarGrilla(el, w);
+    if (w.tipo === "lista") actualizarLista(el, w);
+    if (w.tipo === "arbol") actualizarArbol(el, w);
+    if (w.tipo === "pila") actualizarPila(el, w);
+    if (w.tipo === "arbol_bin") actualizarArbolBin(el, w);
+    if (w.tipo === "grafo") actualizarGrafo(el, w);
+    if (w.tipo === "diagrama") actualizarDiagrama(el, w);
+  }
+  for (const [n, el] of vivos) if (!presentes.has(n)) { el.remove(); vivos.delete(n); }
+
+  if ($("texto").textContent !== q.texto) { $("texto").textContent = q.texto; if (!primera) reanimar($("texto"), "entra"); }
+  $("paso").textContent = `Paso ${i}/${Q.length - 1}`;
+  $("barra").value = i;
+  primera = false;
+}
+
+const vel = () => parseFloat($("vel").value);
+function ir(n) { i = Math.max(0, Math.min(Q.length - 1, n)); render(); }
+function parar() { clearTimeout(timer); timer = null; $("play").textContent = "▶ Play"; }
+function tic() { if (i >= Q.length - 1) { parar(); return; } ir(i + 1); timer = setTimeout(tic, Q[i].ms / vel()); }
+function play() {
+  if (timer) { parar(); return; }
+  if (i >= Q.length - 1) ir(0);
+  $("play").textContent = "❚❚ Pausa";
+  timer = setTimeout(tic, Q[i].ms / vel());
+}
+$("vel").onchange = () => document.documentElement.style.setProperty("--dur", (380 / vel()) + "ms");
+$("inicio").onclick = () => { parar(); ir(0); };
+$("prev").onclick = () => { parar(); ir(i - 1); };
+$("next").onclick = () => { parar(); ir(i + 1); };
+$("play").onclick = play;
+$("barra").oninput = () => { parar(); ir(parseInt($("barra").value)); };
+document.addEventListener("keydown", e => {
+  if (e.key === "ArrowRight") { parar(); ir(i + 1); }
+  else if (e.key === "ArrowLeft") { parar(); ir(i - 1); }
+  else if (e.key === " ") { e.preventDefault(); play(); }
+});
+// Tamaños fijos: se recorren todos los pasos sin animación, se mide lo máximo que necesita
+// cada panel y se fija. Así el código, los datos y el árbol no se mueven entre pasos.
+(function fijarTamanos() {
+  const panelDatos = $("datos").parentElement, panelArbol = $("arbolPanel");
+  let maxCodigo = 0, maxDatos = 0, maxArbol = 0, maxTexto = 0, maxAltoCodigo = 0;
+  for (let k = 0; k < Q.length; k++) {
+    i = k; primera = true; render();
+    maxCodigo = Math.max(maxCodigo, $("code").scrollWidth);
+    maxAltoCodigo = Math.max(maxAltoCodigo, lineas.length * 28);
+    maxDatos = Math.max(maxDatos, panelDatos.offsetHeight);
+    maxArbol = Math.max(maxArbol, panelArbol.offsetHeight);
+    maxTexto = Math.max(maxTexto, $("texto").offsetHeight);
+  }
+  $("code").style.minWidth = maxCodigo + "px";
+  $("code").style.minHeight = maxAltoCodigo + "px";
+  panelDatos.style.minHeight = maxDatos + "px";
+  if (maxArbol) panelArbol.style.minHeight = maxArbol + "px";
+  $("texto").style.minHeight = maxTexto + "px";
+  i = 0; primera = true;
+})();
+// ?paso=N abre la animación en ese paso (para enlazar o capturar un cuadro).
+i = Math.max(0, Math.min(Q.length - 1, parseInt(new URLSearchParams(location.search).get("paso")) || 0));
+render();
+requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove("sin-anim")));
+</script>
+</body>
+</html>

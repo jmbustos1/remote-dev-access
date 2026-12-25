@@ -9,6 +9,7 @@ import (
 
 	"github.com/jmbustos1/remote-dev-access/core/natsim"
 	"github.com/jmbustos1/remote-dev-access/core/punch"
+	"github.com/jmbustos1/remote-dev-access/core/relay"
 	"github.com/jmbustos1/remote-dev-access/core/signaling"
 )
 
@@ -27,6 +28,13 @@ func init() { punch.SweepPause = time.Millisecond }
 // agentNAT y el cliente detrás de dialerNAT. La señalización es la de siempre.
 func simPair(t *testing.T, agentNAT, dialerNAT natsim.NATConfig) *Dialer {
 	t.Helper()
+	return simPairRelay(t, agentNAT, dialerNAT, nil)
+}
+
+// simPairRelay es simPair con un relay opcional: relaySrv corre en un equipo
+// público de la red simulada y la señalización lo anuncia.
+func simPairRelay(t *testing.T, agentNAT, dialerNAT natsim.NATConfig, relaySrv *relay.Server) *Dialer {
+	t.Helper()
 	n := natsim.New(1)
 	t.Cleanup(n.Close)
 	var servers []string
@@ -41,7 +49,16 @@ func simPair(t *testing.T, agentNAT, dialerNAT natsim.NATConfig) *Dialer {
 		signaling.Device{Name: "pc-casa", Kind: signaling.KindPC, TokenHash: signaling.HashToken("tok-pc")},
 		signaling.Device{Name: "macbook", Kind: signaling.KindPC, TokenHash: signaling.HashToken("tok-mac")},
 	)
-	ts := httptest.NewServer(signaling.NewServer(store))
+	sig := signaling.NewServer(store)
+	if relaySrv != nil {
+		rc, err := n.Host("192.0.2.50").ListenUDP(47800)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go relaySrv.Serve(rc)
+		sig.UseRelay(signaling.StaticRelay("192.0.2.50:47800"), relaySrv.Secret)
+	}
+	ts := httptest.NewServer(sig)
 	t.Cleanup(ts.Close)
 	url := "ws" + strings.TrimPrefix(ts.URL, "http")
 

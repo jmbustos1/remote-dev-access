@@ -24,3 +24,7 @@ output "siguiente_paso" {
        En la APK:  Ajustes → URL ${module.apigw.url}, nombre "celular" y su token.
   TXT
 }
+
+output "relay_ecr_url" { value = module.relay.ecr_url }
+output "relay_cluster" { value = module.relay.cluster }
+output "relay_logs" { value = module.relay.log_group }

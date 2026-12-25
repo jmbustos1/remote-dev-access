@@ -57,3 +57,15 @@ variable "email_alertas" {
   type        = string
   description = "Destinatario de las alertas de presupuesto."
 }
+
+variable "relay_puerto" {
+  description = "Puerto UDP del relay"
+  type        = number
+  default     = 47800
+}
+
+variable "relay_minutos_sin_uso" {
+  description = "El relay se apaga solo tras estos minutos sin sesiones"
+  type        = number
+  default     = 10
+}

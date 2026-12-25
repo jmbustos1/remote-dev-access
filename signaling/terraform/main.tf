@@ -13,7 +13,8 @@
 terraform {
   required_version = ">= 1.5"
   required_providers {
-    aws = { source = "hashicorp/aws", version = ">= 5.0" }
+    aws    = { source = "hashicorp/aws", version = ">= 5.0" }
+    random = { source = "hashicorp/random", version = ">= 3.5" }
   }
 }
 
@@ -58,6 +59,21 @@ module "lambda" {
   rol_arn             = module.iam.rol_lambda_arn
   tabla               = module.dynamodb.nombre
   dias_retencion_logs = var.dias_retencion_logs
+  entorno_extra       = module.relay.entorno_lambda
+}
+
+# Relay bajo demanda (fase 5e): tarea de Fargate que la Lambda lanza cuando hace falta.
+module "relay" {
+  source              = "./modules/relay"
+  prefijo             = local.prefijo
+  tabla               = module.dynamodb.nombre
+  tabla_arn           = module.dynamodb.arn
+  rol_lambda_nombre   = module.iam.rol_lambda_nombre
+  dias_retencion_logs = var.dias_retencion_logs
+  retener             = var.imagenes_a_retener
+  tag_imagen          = var.tag_imagen
+  puerto              = var.relay_puerto
+  minutos_sin_uso     = var.relay_minutos_sin_uso
 }
 
 module "apigw" {

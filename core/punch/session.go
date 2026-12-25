@@ -143,8 +143,10 @@ type Session struct {
 	peer       netip.AddrPort          // dirección elegida (la que respondió)
 	seen       map[netip.AddrPort]bool // direcciones que nos han hablado en RDA1
 	punching   bool
-	looping    bool // hay un punchLoop corriendo (como mucho uno)
-	holding    bool // ConnectAfter: esperando que el otro lado dispare primero
+	looping    bool           // hay un punchLoop corriendo (como mucho uno)
+	holding    bool           // ConnectAfter: esperando que el otro lado dispare primero
+	relay      netip.AddrPort // relay de esta sesión (UseRelay), o inválido
+	relayBind  []byte         // paquete BIND: se repite para mantener el registro
 	inbound    bool
 	connected  bool
 	seq        uint64
@@ -418,6 +420,47 @@ func (s *Session) Close() {
 	})
 }
 
+// UseRelay suma el relay como un camino más (ver core/relay). bind es el paquete
+// de registro que armó la señalización para este lado. Lo mandamos desde el
+// socket de la sesión: el relay anota la IP:puerto con que nos ve, y desde ahí
+// todo lo que le escribamos llega al otro lado, y al revés. Para el resto del
+// código el relay es una dirección más del peer: mismos PING/PONG, mismo QUIC.
+func (s *Session) UseRelay(addr netip.AddrPort, bind []byte) {
+	s.mu.Lock()
+	if s.relay == addr || s.connected {
+		s.mu.Unlock()
+		return // ya lo usamos, o ya hay un camino mejor
+	}
+	s.relay, s.relayBind = addr, bind
+	if !slices.Contains(s.remote, addr) {
+		s.remote = append(s.remote, addr)
+	}
+	s.punching, s.holding = true, false
+	s.mu.Unlock()
+
+	logx.For(logx.StagePunch).Info("camino directo sin respuesta: probando por el relay", "relay", addr)
+	go func() {
+		// El BIND puede perderse (es UDP): unos pocos seguidos, y después el
+		// keepalive lo repite.
+		for i := 0; i < 4; i++ {
+			s.sock().WriteToUDPAddrPort(bind, addr)
+			select {
+			case <-time.After(250 * time.Millisecond):
+			case <-s.closeCh:
+				return
+			}
+		}
+	}()
+	go s.punchLoop(0)
+}
+
+// Relayed dice si la conexión va por el relay (false = directa).
+func (s *Session) Relayed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.connected && s.relay.IsValid() && s.peer == s.relay
+}
+
 // Done se cierra cuando la sesión termina (Close, o CloseIdle sin noticias).
 func (s *Session) Done() <-chan struct{} { return s.closeCh }
 
@@ -689,6 +732,7 @@ func (s *Session) handle(body string, from netip.AddrPort, conn Conn) {
 			log.Info("cambiando al camino confirmado", "antes", s.peer, "ahora", from)
 			s.peer = from
 		}
+		viaRelay := s.relay.IsValid() && from == s.relay
 		s.mu.Unlock()
 		if !ok {
 			return
@@ -696,7 +740,11 @@ func (s *Session) handle(body string, from netip.AddrPort, conn Conn) {
 		rtt := time.Since(sent)
 		log.Debug("PONG recibido", "from", from, "seq", seq, "rtt", rtt)
 		if !wasConnected {
-			log.Info("✓ conectado directo (ida y vuelta confirmada)", "peer", from, "rtt", rtt)
+			if viaRelay {
+				log.Info("✓ conectado por el relay (ida y vuelta confirmada)", "relay", from, "rtt", rtt)
+			} else {
+				log.Info("✓ conectado directo (ida y vuelta confirmada)", "peer", from, "rtt", rtt)
+			}
 			s.emit(Event{Kind: EvConnected, Addr: from, RTT: rtt})
 		} else {
 			s.emit(Event{Kind: EvRTT, RTT: rtt})
@@ -849,7 +897,15 @@ func (s *Session) maintain() {
 			}
 			active := (s.peer.IsValid() || len(s.remote) > 0) && !s.holding
 			silent := time.Since(s.lastHeard)
+			// Registro en el relay: se renueva mientras lo usemos o sigamos buscando camino.
+			relay, bind := s.relay, s.relayBind
+			if s.connected && s.peer != s.relay {
+				relay = netip.AddrPort{}
+			}
 			s.mu.Unlock()
+			if relay.IsValid() {
+				s.sock().WriteToUDPAddrPort(bind, relay)
+			}
 			if idle := s.cfg.CloseIdle; idle > 0 && silent > idle {
 				log.Info("cerrando sesión abandonada: sin noticias del otro lado", "id", s.id, "silencio", silent.Round(time.Second))
 				go s.Close() // Close cierra closeCh, que también termina este bucle

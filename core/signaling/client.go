@@ -75,6 +75,12 @@ func (c *Client) Signal(to string, data any) error {
 	return c.send(map[string]any{"action": "signal", "to": to, "data": json.RawMessage(raw)})
 }
 
+// Relay pide usar el relay para una sesión con el dispositivo to (la respuesta,
+// de tipo "relay", llega a los dos lados por OnMessage).
+func (c *Client) Relay(to, session string) error {
+	return c.send(map[string]any{"action": "relay", "to": to, "session": session})
+}
+
 // Close detiene el cliente.
 func (c *Client) Close() { c.cancel() }
 

@@ -56,7 +56,7 @@ func (c *SignalClient) RefreshDevices() {
 // Connect arma la sesión con pc vía señalización + hole punching. Bloquea hasta
 // conectar o fallar (~45 s como máximo): llamarlo fuera del hilo de UI.
 func (c *SignalClient) Connect(pc string, l PunchListener) (*PunchSession, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	s, err := c.d.Connect(ctx, pc, func(e punch.Event) {
 		addr := ""

@@ -17,11 +17,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"sync"
 	"time"
 
 	"github.com/jmbustos1/remote-dev-access/core/logx"
 	"github.com/jmbustos1/remote-dev-access/core/punch"
+	"github.com/jmbustos1/remote-dev-access/core/relay"
 	"github.com/jmbustos1/remote-dev-access/core/signaling"
 	"github.com/jmbustos1/remote-dev-access/core/stun"
 )
@@ -45,7 +47,24 @@ var (
 	// por este tiempo (más que el MaxIdleTimeout de QUIC, 3 min, para no cortar
 	// una conexión que QUIC todavía considera viva).
 	SessionIdleClose = 4 * time.Minute
+	// Relay (último escalón, core/relay). El cliente lo pide cuando lo directo no
+	// conecta: RelayAfterRetry después de empezar el reintento, o de inmediato si
+	// los dos lados tienen NAT simétrico (ahí no hay otro camino).
+	RelayAfterRetry = 3 * time.Second
+	RelayPoll       = 4 * time.Second  // mientras el relay arranca, volver a preguntar
+	RelayStart      = 90 * time.Second // espera máxima a que arranque (Fargate: 30–60 s)
+	RelayConnect    = 15 * time.Second // una vez con dirección, cuánto esperar la conexión
 )
+
+// useRelay registra la sesión en el relay con los datos que mandó la señalización.
+func useRelay(s *punch.Session, info signaling.RelayInfo, side string) error {
+	addr, err := netip.ParseAddrPort(info.Addr)
+	if err != nil {
+		return fmt.Errorf("dirección de relay inválida %q", info.Addr)
+	}
+	s.UseRelay(addr, relay.BindPacket(info.Session, side, info.Exp, info.MAC))
+	return nil
+}
 
 // Orden de los disparos (campo "order" de la offer).
 const (
@@ -148,8 +167,11 @@ func Listen(cfg ListenerConfig) *Listener {
 	sc := cfg.Signaling
 	userMsg := sc.OnMessage
 	sc.OnMessage = func(in signaling.Incoming) {
-		if in.Type == "signal" {
+		switch in.Type {
+		case "signal":
 			go l.handle(in)
+		case "relay":
+			go l.relay(in)
 		}
 		if userMsg != nil {
 			userMsg(in)
@@ -165,6 +187,23 @@ func (l *Listener) Close() {
 	defer l.mu.Unlock()
 	for _, s := range l.sessions {
 		s.Close()
+	}
+}
+
+// relay: el cliente pidió el relay para una sesión nuestra. Nos registramos también.
+func (l *Listener) relay(in signaling.Incoming) {
+	var info signaling.RelayInfo
+	if json.Unmarshal(in.Data, &info) != nil || info.Addr == "" {
+		return
+	}
+	l.mu.Lock()
+	s, offer := l.sessions[in.From], l.offers[in.From]
+	l.mu.Unlock()
+	if s == nil || offer.Session != info.Session {
+		return
+	}
+	if err := useRelay(s, info, relay.SideListener); err != nil {
+		logx.For(logx.StageSignaling).Warn("relay rechazado", "from", in.From, "err", err)
 	}
 }
 
@@ -261,7 +300,9 @@ func (l *Listener) handle(in signaling.Incoming) {
 	if role == roleSpray {
 		wait = 0 // el simétrico dispara primero siempre
 	}
-	if err := s.ConnectAfter(m.Candidates, wait); err != nil {
+	if m.Candidates == "" {
+		log.Info("offer sin candidatos: el cliente va directo al relay", "from", in.From)
+	} else if err := s.ConnectAfter(m.Candidates, wait); err != nil {
 		log.Warn("candidatos inválidos en la offer", "from", in.From, "err", err)
 	}
 	switch role {
@@ -287,7 +328,18 @@ type DialerConfig struct {
 	STUNServers []string // por defecto stun.DefaultServers
 	// ListenUDP abre los sockets (nil = reales); para tests con natsim.
 	ListenUDP func(port uint16) (punch.Conn, error)
+	// ForceRelay salta los caminos directos y va derecho al relay: no se anuncian
+	// candidatos (así el otro lado tampoco dispara). Para probar el relay.
+	ForceRelay bool
+	// BlockDirect simula una red donde lo directo no funciona: los dos lados
+	// reciben como candidato una dirección que no responde (192.0.2.1, reservada
+	// para documentación). El resto es el flujo normal, con sus tiempos: primer
+	// intento, reintento y recién entonces el relay. Para probar la escalera.
+	BlockDirect bool
 }
+
+// blackhole: nadie responde ahí (TEST-NET-1, RFC 5737).
+const blackhole = "192.0.2.1:9"
 
 // Dialer mantiene una conexión de señalización para listar PCs y conectarse.
 type Dialer struct {
@@ -296,14 +348,15 @@ type Dialer struct {
 
 	mu      sync.Mutex
 	answers map[string]chan message
-	sweeps  map[string]func(punch.SweepInfo) // por sesión: qué hacer cuando el otro lado pide barrer
+	sweeps  map[string]func(punch.SweepInfo)    // por sesión: qué hacer cuando el otro lado pide barrer
+	relays  map[string]chan signaling.RelayInfo // por sesión: respuestas de la acción "relay"
 	lists   []chan []signaling.DeviceStatus
 	errs    []chan string
 }
 
 // NewDialer arranca la señalización del lado cliente.
 func NewDialer(cfg DialerConfig) *Dialer {
-	d := &Dialer{cfg: cfg, answers: map[string]chan message{}, sweeps: map[string]func(punch.SweepInfo){}}
+	d := &Dialer{cfg: cfg, answers: map[string]chan message{}, sweeps: map[string]func(punch.SweepInfo){}, relays: map[string]chan signaling.RelayInfo{}}
 	sc := cfg.Signaling
 	userMsg := sc.OnMessage
 	sc.OnMessage = func(in signaling.Incoming) {
@@ -342,6 +395,17 @@ func (d *Dialer) route(in signaling.Incoming) {
 				go f(*m.Sweep)
 			}
 		}
+	case "relay":
+		var info signaling.RelayInfo
+		if json.Unmarshal(in.Data, &info) != nil {
+			return
+		}
+		if ch := d.relays[info.Session]; ch != nil {
+			select {
+			case ch <- info:
+			default:
+			}
+		}
 	case "error":
 		for _, ch := range d.errs {
 			select {
@@ -378,14 +442,18 @@ func (d *Dialer) Connect(ctx context.Context, pc string, onEvent func(punch.Even
 	if err := d.client.WaitConnected(ctx); err != nil {
 		return nil, err
 	}
+	if d.cfg.ForceRelay {
+		return d.attempt(ctx, pc, OrderDialerFirst, ConnectTimeout, 0, onEvent)
+	}
 	// Intento 1: el cliente dispara primero (el agente espera ListenerFirstShot).
-	s, err := d.attempt(ctx, pc, OrderDialerFirst, FirstAttempt, onEvent)
+	s, err := d.attempt(ctx, pc, OrderDialerFirst, FirstAttempt, -1, onEvent)
 	if err == nil || !errors.Is(err, errNoPunch) || ctx.Err() != nil {
 		return s, err // errNoIter no se reintenta: ver su comentario
 	}
 	// Intento 2: sockets nuevos y el orden invertido.
 	logx.For(logx.StagePunch).Info("el primer intento no conectó: reintento con el orden invertido", "pc", pc, "tras", FirstAttempt)
-	return d.attempt(ctx, pc, OrderListenerFirst, ConnectTimeout, onEvent)
+	// Si en unos segundos tampoco conecta, se pide el relay.
+	return d.attempt(ctx, pc, OrderListenerFirst, ConnectTimeout, RelayAfterRetry, onEvent)
 }
 
 // errNoPunch: hubo answer pero el hole punching no conectó a tiempo (vale la
@@ -396,7 +464,8 @@ var errNoPunch = errors.New("el hole punching no conectó")
 // iterativo. Cambiar el orden de los disparos no lo arregla: no se reintenta.
 var errNoIter = errors.New("un lado tiene NAT simétrico")
 
-func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout time.Duration, onEvent func(punch.Event)) (*punch.Session, error) {
+// relayAfter: cuánto esperar la conexión directa antes de pedir el relay (< 0 = no pedirlo).
+func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout, relayAfter time.Duration, onEvent func(punch.Event)) (*punch.Session, error) {
 	log := logx.For(logx.StageSignaling)
 	connected := make(chan struct{}, 1)
 	servers := d.cfg.STUNServers
@@ -428,13 +497,16 @@ func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout tim
 	answer := make(chan message, 1)
 	errs := make(chan string, 1)
 	d.mu.Lock()
+	relays := make(chan signaling.RelayInfo, 4)
 	d.answers[id] = answer
+	d.relays[id] = relays
 	d.errs = append(d.errs, errs)
 	d.mu.Unlock()
 	defer func() {
 		d.mu.Lock()
 		delete(d.answers, id)
 		delete(d.sweeps, id)
+		delete(d.relays, id)
 		for i, ch := range d.errs {
 			if ch == errs {
 				d.errs = append(d.errs[:i], d.errs[i+1:]...)
@@ -445,7 +517,14 @@ func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout tim
 	}()
 
 	log.Info("enviando offer", "to", pc, "session", id, "order", order)
-	if err := d.client.Signal(pc, message{Kind: "offer", Session: id, Candidates: s.CandidatesString(), Order: order, NAT: s.NAT()}); err != nil {
+	offer := message{Kind: "offer", Session: id, Candidates: s.CandidatesString(), Order: order, NAT: s.NAT()}
+	if d.cfg.ForceRelay {
+		offer.Candidates, offer.NAT = "", "" // sin candidatos: el agente no tiene a dónde disparar
+	}
+	if d.cfg.BlockDirect {
+		offer.Candidates, offer.NAT = blackhole, ""
+	}
+	if err := d.client.Signal(pc, offer); err != nil {
 		return fail(err)
 	}
 
@@ -465,6 +544,12 @@ func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout tim
 		hold = DialerHold
 	}
 	role := iterRole(s.NAT(), m.NAT)
+	if d.cfg.ForceRelay || d.cfg.BlockDirect {
+		role = roleNone
+	}
+	if d.cfg.BlockDirect {
+		m.Candidates = blackhole
+	}
 	if role == roleSpray {
 		hold = 0 // el simétrico dispara primero siempre
 	}
@@ -477,8 +562,10 @@ func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout tim
 		}
 		d.mu.Unlock()
 	}
-	if err := s.ConnectAfter(m.Candidates, hold); err != nil {
-		return fail(err)
+	if !d.cfg.ForceRelay {
+		if err := s.ConnectAfter(m.Candidates, hold); err != nil {
+			return fail(err)
+		}
 	}
 	if role == roleSpray {
 		spray(d.client, pc, id, s, m.Candidates)
@@ -487,20 +574,60 @@ func (d *Dialer) attempt(ctx context.Context, pc, order string, punchTimeout tim
 		// Con un NAT simétrico el reintento con el orden invertido no aporta: se
 		// le da a este intento todo el tiempo (el barrido son unos segundos).
 		punchTimeout = ConnectTimeout
+		relayAfter = FirstAttempt // este intento no se repite: el relay se pide desde aquí
+	}
+	if role == roleRelay {
+		relayAfter = 0 // los dos simétricos: no hay camino directo que esperar
 	}
 
-	select {
-	case <-connected:
-		return s, nil
-	case <-time.After(punchTimeout):
-		switch role {
-		case roleRelay:
-			return fail(fmt.Errorf("%w: lo tienen este lado y %s; sin un puerto reenviado solo conectaría un relay", errNoIter, pc))
-		case roleSpray, roleSweep:
-			return fail(fmt.Errorf("%w y el camino iterativo no acertó con %s en %s", errNoIter, pc, punchTimeout))
+	deadline := time.NewTimer(punchTimeout)
+	defer deadline.Stop()
+	var ask <-chan time.Time
+	if relayAfter >= 0 {
+		ask = time.After(relayAfter)
+	}
+	relayNote := "" // por qué no sirvió el relay, para el mensaje final
+	waiting := false
+	for {
+		select {
+		case <-connected:
+			if s.Relayed() {
+				logx.For(logx.StagePunch).Info("conectado por el relay", "pc", pc)
+			}
+			return s, nil
+		case <-ask:
+			ask = nil
+			if err := d.client.Relay(pc, id); err != nil {
+				relayNote = "; no se pudo pedir el relay"
+			}
+		case info := <-relays:
+			switch {
+			case info.Error != "":
+				relayNote = "; relay: " + info.Error
+			case info.Pending:
+				if !waiting {
+					waiting = true
+					log.Info("el relay está arrancando: espero", "pc", pc, "hasta", RelayStart)
+					deadline.Reset(RelayStart)
+				}
+				ask = time.After(RelayPoll)
+			default:
+				if err := useRelay(s, info, relay.SideDialer); err != nil {
+					relayNote = "; " + err.Error()
+					continue
+				}
+				deadline.Reset(RelayConnect)
+			}
+		case <-deadline.C:
+			switch role {
+			case roleRelay:
+				return fail(fmt.Errorf("%w: lo tienen este lado y %s; sin un puerto reenviado solo conectaría un relay%s", errNoIter, pc, relayNote))
+			case roleSpray, roleSweep:
+				return fail(fmt.Errorf("%w y el camino iterativo no acertó con %s%s", errNoIter, pc, relayNote))
+			}
+			return fail(fmt.Errorf("%w con %s en %s%s", errNoPunch, pc, punchTimeout, relayNote))
+		case <-ctx.Done():
+			return fail(ctx.Err())
 		}
-		return fail(fmt.Errorf("%w con %s en %s", errNoPunch, pc, punchTimeout))
-	case <-ctx.Done():
-		return fail(ctx.Err())
 	}
 }

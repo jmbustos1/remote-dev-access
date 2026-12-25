@@ -231,3 +231,22 @@ Observaciones:
   el rango", como el wifi de la oficina.
 - A los ~27 s de conectar (18:06:58) el celular dejó de mandar: fue el usuario, que cerró la app.
   No es un corte.
+
+## 2026-12-25: relay con la línea de tiempo real (`rda ssh -no-direct`)
+
+`-no-direct` simula una red donde lo directo no funciona (los dos lados reciben un candidato que no
+responde) y deja el resto del flujo intacto. Tiempos desde la primera offer:
+
+| Paso | Relay apagado (frío) | Relay ya corriendo |
+|---|---|---|
+| answer del agente | 2,4 s | 2,5 s |
+| reintento con el orden invertido | 7,4 s | 7,5 s |
+| se pide el relay | 13,9 s | 13,2 s |
+| conectado por el relay | 31,5 s | 13,7 s |
+| terminal abierta | 34,5 s | 16,7 s |
+
+- Frío: ThinkPad contra sí mismo. Caliente: Mac real como cliente contra el agente del ThinkPad.
+- Fargate tardó ~17 s en arrancar y anunciarse. RTT por el relay (Chile ⇄ us-east-1 ⇄ Chile): ~290 ms,
+  contra ~7 ms directo en la misma LAN.
+- Con `-relay` (sin intentar lo directo) y el relay corriendo: terminal en 6,3 s.
+- Sin flags, la misma pareja conecta directo en 2,4 s y no le habla al relay.

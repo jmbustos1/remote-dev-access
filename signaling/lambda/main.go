@@ -73,9 +73,15 @@ func main() {
 		os.Exit(1)
 	}
 	p := &poster{cfg: cfg}
+	db := dynamodb.NewFromConfig(cfg)
 	hub := &signaling.Hub{
-		Store:  &dynamoStore{db: dynamodb.NewFromConfig(cfg), table: os.Getenv("RDA_TABLA")},
+		Store:  &dynamoStore{db: db, table: os.Getenv("RDA_TABLA")},
 		Poster: p,
+	}
+	// Relay bajo demanda (opcional): sin estas variables, la acción "relay" responde que no hay.
+	if r := newFargateRelay(db, os.Getenv("RDA_TABLA"), cfg, os.Getenv); r != nil && len(os.Getenv("RDA_RELAY_SECRET")) >= 16 {
+		hub.Relay, hub.RelaySecret = r, []byte(os.Getenv("RDA_RELAY_SECRET"))
+		log.Info("relay bajo demanda configurado")
 	}
 
 	lambda.Start(func(ctx context.Context, req events.APIGatewayWebsocketProxyRequest) (events.APIGatewayProxyResponse, error) {

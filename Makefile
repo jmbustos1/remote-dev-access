@@ -9,7 +9,7 @@ export ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME
 APK_OUT := android/app/build/outputs/apk/release/app-release.apk
 DIST_APK := bin/rda-$(VERSION).apk
 
-.PHONY: build test vet fmt termux aar apk apk-debug install signaling-image deploy-signaling clean
+.PHONY: build test vet fmt termux aar apk apk-debug install signaling-image deploy-signaling relay-image deploy-relay clean
 
 build: ## agente y cli para esta máquina → bin/
 	go build -ldflags '$(LDFLAGS)' -o bin/rda ./cli
@@ -70,6 +70,17 @@ deploy-signaling: signaling-image ## empuja la imagen a ECR y actualiza la Lambd
 	docker push $(ECR):latest
 	docker push $(ECR):$(VERSION)
 	aws lambda update-function-code --function-name $(FN) --image-uri $(ECR):$(VERSION) --query 'LastUpdateStatus' --output text
+
+relay-image: ## imagen del relay (local, no toca AWS)
+	docker build -f relay/Dockerfile --build-arg VERSION=$(VERSION) -t rda-relay:$(VERSION) .
+
+deploy-relay: relay-image ## empuja la imagen del relay a ECR (la próxima tarea que arranque la usa)
+	$(eval RELAY_ECR := $(shell $(TF_SIGNALING) output -raw relay_ecr_url))
+	aws ecr get-login-password | docker login --username AWS --password-stdin $(firstword $(subst /, ,$(RELAY_ECR)))
+	docker tag rda-relay:$(VERSION) $(RELAY_ECR):latest
+	docker tag rda-relay:$(VERSION) $(RELAY_ECR):$(VERSION)
+	docker push $(RELAY_ECR):latest
+	docker push $(RELAY_ECR):$(VERSION)
 
 clean:
 	rm -rf bin/ android/app/libs android/app/build android/build

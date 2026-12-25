@@ -19,7 +19,7 @@ en AWS y relay de respaldo bajo demanda.
                 │ WebSocket (wss)                                           │ WebSocket (ping 5 min)
                 └──────────► API Gateway WebSocket + Lambda + DynamoDB ◄────┘
                                      (señalización)
-              STUN: públicos (gratis) · Relay: Fargate bajo demanda (fase 5e, pendiente)
+              STUN: públicos (gratis) · Relay: Fargate bajo demanda (fase 5e)
 ```
 
 **Flujo de una conexión**
@@ -28,7 +28,7 @@ en AWS y relay de respaldo bajo demanda.
 2. El cliente (APK o `rda ssh`) abre su WebSocket y manda una offer a `pc-casa`.
 3. Ambos consultan STUN (UDP) para descubrir su `IP pública:puerto` (más UPnP, IPv6 y LAN).
 4. Intercambian candidatos (offer/answer) vía la Lambda.
-5. Hole punching → QUIC sobre el mismo socket UDP. Si falla → relay (fase 5e, pendiente).
+5. Hole punching → QUIC sobre el mismo socket UDP. Si falla → relay (fase 5e).
 6. Sobre QUIC: SSH contra el servidor embebido del agente → pty → `tmux` → `claude`.
 
 **Notas de diseño**
@@ -52,7 +52,7 @@ core/        Go: señalización, STUN, natlab, punch (hole punching), tunnel (QU
 agent/       Go: rda-agent (corre en cada PC)
 cli/         Go: rda (stun, natlab, punch, devices, connect, ssh, keygen, token, signal-local)
 signaling/   Lambda (Go) + Terraform: API Gateway WebSocket, DynamoDB
-relay/       (pendiente, fase 5e) contenedor Go + Terraform ECS/Fargate, arrancado por la Lambda
+relay/       contenedor Go del relay (fase 5e); su Terraform está en signaling/terraform/modules/relay
 android/     Kotlin + Jetpack Compose: UI, terminal (xterm.js), logs; consume core.aar
 docs/        operar.md, onboarding-pc.md, nat-traversal.md, experimentos.md, android.md
 ```
@@ -203,22 +203,27 @@ Piezas:
   - Pendiente menor: los 3 servidores STUN por defecto pueden no mostrar todas las IPs de un pool
     más grande; un PC con límite bajo de archivos abiertos abre menos de 256 sockets (se avisa en
     el log y sigue con los que haya).
-- [ ] **5e. Relay propio en Fargate bajo demanda.** **Va al final**, después de usar 5d/5f en el
-  día a día y estar conforme con el producto. Decisiones ya tomadas para cuando toque:
-  - Contenedor Go chico (no TURN completo): `RDA1 RELAY <sesión> <firma HMAC>` empareja a los
-    dos lados y luego reenvía bytes tal cual (SSH va cifrado de punta a punta).
-  - **Llave HMAC:** la genera la Lambda por sesión de relay y la entrega a cada lado por la
-    señalización, que ya está autenticada por token. Sin secreto compartido previo ni cambios
-    en DynamoDB.
-  - **Mensajes nuevos de señalización:** `{"action":"relay","session":…}` del cliente → la Lambda
-    arranca la tarea y responde `{"type":"relay","addr":"IP:puerto","session":…,"key":…}` a los
-    dos lados.
-  - **Encaje en el core:** candidato `relay` sobre el mismo socket de `punch.Session`; el relay es
-    un peer que siempre responde, así que "migrar sin cortar" sale gratis (QUIC no se entera).
-  - **Infra:** módulo Terraform `ecs` (cluster + task definition Fargate Spot ARM con IP pública
-    propia, sin NLB ni NAT Gateway, VPC por defecto) y permiso `ecs:RunTask` a la Lambda. La
-    propia tarea se termina tras 10 min sin tráfico.
-  - Verificar precios reales (Fargate Spot + IPv4 pública) antes de construir.
+- [x] **5e. Relay propio en Fargate bajo demanda** (hecho el 2026-12-25: `core/relay`, `relay/`,
+  `signaling/lambda/relay.go`, `signaling/terraform/modules/relay`).
+  - **Cuándo se usa:** el cliente lo pide por la señalización (`{"action":"relay","to":…,"session":…}`)
+    cuando lo directo no conecta: a los ~8 s (5 s del primer intento + 3 s del reintento), o de
+    inmediato si los dos lados son simétricos. Si después conecta directo, el relay no se usa.
+  - **Arranque:** si no hay relay vivo, la Lambda lanza la tarea (`ecs:RunTask`, con un candado en
+    DynamoDB para no lanzar dos) y responde "arrancando"; el cliente vuelve a preguntar cada 4 s,
+    hasta 90 s. El relay se anuncia solo: le pregunta a STUN cómo lo ve internet y lo escribe en la
+    tabla (`relay#endpoint`, con un latido cada 30 s). La Lambda no consulta ECS ni EC2.
+  - **Credencial:** `HMAC(secreto, sesión|vencimiento)`, válida 10 min, entregada a los dos lados.
+    Cambio respecto de lo planeado: sí hay un secreto compartido, pero solo entre la Lambda y el
+    relay (lo genera Terraform); sin él, el relay no tendría cómo verificar. Los clientes no lo ven.
+  - **Protocolo:** cada lado manda `RDA1 BIND <sesión> <a|b> <vencimiento> <mac>` desde el socket
+    de su sesión; el relay empareja y reenvía todo tal cual (PING/PONG y QUIC). Para `core/punch`
+    es una dirección más del peer. Dentro va SSH: el relay no puede leer nada.
+  - **Infra:** tarea con IP pública propia (sin NLB ni NAT Gateway), 0,25 vCPU, VPC por defecto;
+    se apaga tras 10 min sin sesiones. Cambio respecto de lo planeado: Fargate normal en x86 (no
+    Spot ARM), para construir la imagen sin compilación cruzada; se puede cambiar después.
+  - **Medido:** en frío 25 s en total; en caliente ~7 s; 1 MB de ida y vuelta idéntico bit a bit.
+  - `rda ssh -relay <pc>` fuerza el relay (para probarlo).
+  - **Pendiente:** TCP/443 para redes que bloquean UDP; verificar el costo real en la factura.
 - [ ] **5f. Arranque automático del agente** (primero de todo: desbloquea actualizar y reiniciar
   el agente de un PC desde fuera). `launchd` (LaunchAgent de usuario) en el Mac y `systemd --user`
   en el ThinkPad; `Restart=always`; logs a `~/.config/rda/agent.log`. Lee `~/.config/rda/agent.env`.

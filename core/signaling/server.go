@@ -30,6 +30,11 @@ func NewServer(store Store) *Server {
 	return s
 }
 
+// UseRelay activa la acción "relay" (ver Hub). Llamar antes de atender conexiones.
+func (s *Server) UseRelay(p RelayProvider, secret []byte) {
+	s.hub.Relay, s.hub.RelaySecret = p, secret
+}
+
 // Post implementa Poster escribiendo en el WebSocket de la conexión.
 func (s *Server) Post(ctx context.Context, connID string, msg []byte) error {
 	s.mu.Lock()
