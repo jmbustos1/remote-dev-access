@@ -667,6 +667,7 @@ function actualizarDiagrama(el, w) {
   capa.innerHTML = "";
   const quieto = document.body.classList.contains("sin-anim") || primera;
   const NS = "http://www.w3.org/2000/svg";
+  const apiladas = {};
   (w.paquetes || []).forEach((p, k) => {
     let ruta = p.ruta.filter(id => pos[id]);
     if (p.pierde) ruta = ruta.slice(0, ruta.indexOf(p.pierde) + 1);
@@ -674,9 +675,6 @@ function actualizarDiagrama(el, w) {
     const pts = ruta.map(id => pos[id]);
     const g = document.createElementNS(NS, "g");
     g.setAttribute("class", `pk ${p.tipo || "senal"} ${p.pierde ? "perdido" : ""}`);
-    const dy = p.dy ?? (k % 2 ? 23 : -13);   // etiquetas alternadas arriba/abajo para que no se pisen
-    g.innerHTML = `<circle r="7.5"></circle><text x="0" y="${dy}" text-anchor="middle">${esc(p.etq || "")}</text>` +
-                  `<text class="x" x="0" y="5" text-anchor="middle">✗</text>`;
     capa.appendChild(g);
     const fin = pts[pts.length - 1];
     // si no se pierde, se detiene en el borde del nodo destino, para no tapar su texto
@@ -686,6 +684,17 @@ function actualizarDiagrama(el, w) {
     const corta = p.pierde ? 0 : Math.min(borde + 11, L * 0.6);
     const fx = fin[0] - (fin[0] - px) / L * corta, fy = fin[1] - (fin[1] - py) / L * corta;
     pts[pts.length - 1] = [fx, fy];
+    // la etiqueta queda del lado contrario al nodo destino; si varias llegan al mismo nodo
+    // por el mismo lado, se apilan
+    let tx = 0, dy = p.dy ?? (k % 2 ? 23 : -13), ancla = "middle";
+    if (!p.pierde) {
+      const lado = ruta[ruta.length - 1] + (uy >= ux ? (fin[1] > py ? "N" : "S") : (fin[0] > px ? "O" : "E"));
+      const n = apiladas[lado] = (apiladas[lado] ?? -1) + 1;
+      if (uy >= ux) dy = fin[1] > py ? -13 - 16 * n : 23 + 16 * n;
+      else { ancla = fin[0] > px ? "end" : "start"; tx = fin[0] > px ? -12 : 12; dy = p.dy ?? (n % 2 ? 44 : -36); }
+    }
+    g.innerHTML = `<circle r="7.5"></circle><text x="${tx}" y="${dy}" text-anchor="${ancla}">${esc(p.etq || "")}</text>` +
+                  `<text class="x" x="0" y="5" text-anchor="middle">✗</text>`;
     g.style.transform = `translate(${fx}px, ${fy}px)`;
     if (quieto) return;
     let total = 0; const largos = [];
