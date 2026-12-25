@@ -24,9 +24,15 @@ Uso:
   rda devices         lista los dispositivos de la señalización
   rda connect <pc>    conecta con un PC vía señalización + chat
   rda ssh <pc> [cmd]  terminal en el PC (P2P → QUIC → SSH → tmux)
-  rda keygen          crea la llave SSH de este dispositivo
-  rda token           genera un token de dispositivo y su hash
+  rda login           inscribe este equipo en tu cuenta (se aprueba en el navegador)
+  rda approve <cód>   aprueba otro equipo con su código, desde este
+  rda account         la cuenta de este equipo y sus equipos
+  rda revoke <equipo> deja a un equipo fuera de la cuenta
+  rda logout          quita este equipo de la cuenta
+  rda keygen          heredado: crea la llave SSH de este dispositivo
+  rda token           heredado: genera un token de dispositivo y su hash
   rda signal-local    servidor de señalización en memoria (desarrollo)
+  rda serve-local     señalización + cuentas + panel en memoria (desarrollo)
   rda version
 
 Ejecuta "rda <comando> -h" para ver los flags.
@@ -50,6 +56,18 @@ func main() {
 		os.Exit(cmdConnect(os.Args[2:]))
 	case "ssh":
 		os.Exit(cmdSSH(os.Args[2:]))
+	case "login":
+		os.Exit(cmdLogin(os.Args[2:]))
+	case "approve":
+		os.Exit(cmdApprove(os.Args[2:]))
+	case "account":
+		os.Exit(cmdAccount(os.Args[2:]))
+	case "revoke":
+		os.Exit(cmdRevoke(os.Args[2:]))
+	case "logout":
+		os.Exit(cmdLogout(os.Args[2:]))
+	case "serve-local":
+		os.Exit(cmdServeLocal(os.Args[2:]))
 	case "keygen":
 		os.Exit(cmdKeygen(os.Args[2:]))
 	case "token":

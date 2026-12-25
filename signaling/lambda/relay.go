@@ -51,7 +51,7 @@ func (r *fargateRelay) Endpoint(ctx context.Context) (string, error) {
 	}
 	now := time.Now().Unix()
 	if out.Item != nil {
-		seen, _ := strconv.ParseInt(num(out.Item, "seen"), 10, 64)
+		seen := num(out.Item, "seen")
 		if addr := str(out.Item, "addr"); addr != "" && now-seen < int64(relayFresh.Seconds()) {
 			return addr, nil
 		}
@@ -97,13 +97,6 @@ func (r *fargateRelay) Endpoint(ctx context.Context) (string, error) {
 	}
 	logx.For(logx.StageRelay).Info("relay lanzado en Fargate", "tareas", len(res.Tasks))
 	return "", nil
-}
-
-func num(item map[string]types.AttributeValue, k string) string {
-	if v, ok := item[k].(*types.AttributeValueMemberN); ok {
-		return v.Value
-	}
-	return ""
 }
 
 // newFargateRelay arma el proveedor desde el entorno, o nil si no está configurado.

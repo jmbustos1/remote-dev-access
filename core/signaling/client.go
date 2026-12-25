@@ -9,7 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"encoding/base64"
+
 	"github.com/coder/websocket"
+	"golang.org/x/crypto/ssh"
 
 	"github.com/jmbustos1/remote-dev-access/core/logx"
 )
@@ -23,8 +26,13 @@ type Incoming = Outbound
 // ClientConfig configura un cliente de señalización.
 type ClientConfig struct {
 	URL    string // wss://… (o ws://… en local)
-	Device string
-	Token  string
+	Device string // nombre (heredado) o "<cuenta>/<nombre>"
+	Token  string // heredado; vacío = autenticar con Signer
+	// Signer es la llave del equipo: con ella se firma el reto del servidor.
+	Signer ssh.Signer
+	// Role "client" (RoleClient) abre una conexión que convive con la del agente
+	// del mismo equipo. Vacío = agente.
+	Role string
 	// OnMessage recibe cada mensaje del servidor (desde la goroutine del cliente).
 	OnMessage func(Incoming)
 	// OnState recibe "connecting", "connected" o "disconnected: <motivo>".
@@ -40,12 +48,20 @@ type Client struct {
 	mu    sync.Mutex
 	conn  *websocket.Conn
 	ready chan struct{} // se cierra cuando hay conexión
+
+	rejectOnce sync.Once
+	rejected   chan struct{} // se cierra si el servidor rechaza la identidad de este equipo
+	rejectErr  error
 }
+
+// errRejected: el servidor no acepta a este equipo (no inscrito, revocado, token malo).
+// Reintentar no lo arregla, así que quien espera la conexión se entera de inmediato.
+type errRejected struct{ error }
 
 // Start arranca el cliente en segundo plano. Close lo detiene.
 func Start(cfg ClientConfig) *Client {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Client{cfg: cfg, ctx: ctx, cancel: cancel, ready: make(chan struct{})}
+	c := &Client{cfg: cfg, ctx: ctx, cancel: cancel, ready: make(chan struct{}), rejected: make(chan struct{})}
 	go c.run()
 	return c
 }
@@ -58,6 +74,8 @@ func (c *Client) WaitConnected(ctx context.Context) error {
 	select {
 	case <-ready:
 		return nil
+	case <-c.rejected:
+		return c.rejectErr
 	case <-ctx.Done():
 		return fmt.Errorf("sin conexión con la señalización: %w", ctx.Err())
 	}
@@ -116,6 +134,10 @@ func (c *Client) run() {
 		if c.ctx.Err() != nil {
 			return
 		}
+		var rej errRejected
+		if errors.As(err, &rej) {
+			c.rejectOnce.Do(func() { c.rejectErr = err; close(c.rejected) })
+		}
 		// Si la sesión duró, el corte fue normal (p. ej. el límite de 2 h de API
 		// Gateway): reconectar rápido. Si falló al tiro, esperar cada vez más.
 		if time.Since(started) > time.Minute {
@@ -132,24 +154,85 @@ func (c *Client) run() {
 	}
 }
 
+// prove demuestra que este equipo tiene su llave privada: pide el reto, lo firma y
+// espera el "ready". Nada secreto viaja: solo la firma de un número que no se repite.
+func (c *Client) prove(ctx context.Context, conn *websocket.Conn) error {
+	if c.cfg.Signer == nil {
+		return errors.New("falta la llave del equipo")
+	}
+	next := func(want string) (Incoming, error) {
+		for {
+			_, msg, err := conn.Read(ctx)
+			if err != nil {
+				return Incoming{}, err
+			}
+			var in Incoming
+			if json.Unmarshal(msg, &in) != nil {
+				continue
+			}
+			switch in.Type {
+			case want:
+				return in, nil
+			case "error":
+				return Incoming{}, errors.New(in.Error)
+			}
+		}
+	}
+	write := func(v any) error {
+		b, _ := json.Marshal(v)
+		return conn.Write(ctx, websocket.MessageText, b)
+	}
+	if err := write(map[string]any{"action": "auth"}); err != nil {
+		return err
+	}
+	ch, err := next("challenge")
+	if err != nil {
+		return err
+	}
+	var b64 string
+	if err := json.Unmarshal(ch.Data, &b64); err != nil {
+		return err
+	}
+	nonce, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return err
+	}
+	sig, err := SignWithKey(c.cfg.Signer, AuthPayload(c.cfg.Device, nonce))
+	if err != nil {
+		return err
+	}
+	if err := write(map[string]any{"action": "prove", "sig": sig}); err != nil {
+		return err
+	}
+	_, err = next("ready")
+	return err
+}
+
 // session conecta, lee hasta que se corta y devuelve el motivo.
 func (c *Client) session() error {
 	log := logx.For(logx.StageSignaling)
 	dialCtx, cancel := context.WithTimeout(c.ctx, 15*time.Second)
 	defer cancel()
-	conn, resp, err := websocket.Dial(dialCtx, c.cfg.URL, &websocket.DialOptions{
-		HTTPHeader: http.Header{
-			HeaderDevice: {c.cfg.Device},
-			HeaderAuth:   {"Bearer " + c.cfg.Token},
-		},
-	})
+	h := http.Header{HeaderDevice: {c.cfg.Device}}
+	if c.cfg.Token != "" {
+		h.Set(HeaderAuth, "Bearer "+c.cfg.Token)
+	}
+	if c.cfg.Role != "" {
+		h.Set(HeaderRole, c.cfg.Role)
+	}
+	conn, resp, err := websocket.Dial(dialCtx, c.cfg.URL, &websocket.DialOptions{HTTPHeader: h})
 	if err != nil {
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
-			return fmt.Errorf("rechazado (%d): revisa el nombre y el token del dispositivo", resp.StatusCode)
+			return errRejected{fmt.Errorf("la señalización rechazó a este equipo (%d): no está inscrito, fue quitado de la cuenta o su token es inválido", resp.StatusCode)}
 		}
 		return err
 	}
 	defer conn.CloseNow()
+	if c.cfg.Token == "" {
+		if err := c.prove(dialCtx, conn); err != nil {
+			return errRejected{fmt.Errorf("la señalización no aceptó la llave de este equipo: %w", err)}
+		}
+	}
 
 	c.mu.Lock()
 	c.conn = conn

@@ -9,11 +9,19 @@ export ANDROID_HOME ANDROID_NDK_HOME JAVA_HOME
 APK_OUT := android/app/build/outputs/apk/release/app-release.apk
 DIST_APK := bin/rda-$(VERSION).apk
 
-.PHONY: build test vet fmt termux aar apk apk-debug install signaling-image deploy-signaling relay-image deploy-relay clean
+.PHONY: build test vet fmt termux aar apk apk-debug install signaling-image deploy-signaling relay-image deploy-relay clean web app
 
 build: ## agente y cli para esta máquina → bin/
 	go build -ldflags '$(LDFLAGS)' -o bin/rda ./cli
 	go build -ldflags '$(LDFLAGS)' -o bin/rda-agent ./agent
+
+web: ## panel y ventana de escritorio (Next.js estático) → web/app/out
+	cd web/app && pnpm install --frozen-lockfile && pnpm build
+
+app: web ## app de escritorio con la interfaz incrustada → bin/netspider
+	find desktop/dist -mindepth 1 ! -name .gitkeep -delete
+	cp -r web/app/out/. desktop/dist/
+	go build -ldflags '$(LDFLAGS)' -o bin/netspider ./desktop
 
 agent-dist: ## agente + cli para los otros PCs → bin/dist/<os>-<arch>/ (ver docs/onboarding-pc.md)
 	for t in darwin/arm64 linux/amd64; do \

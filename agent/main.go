@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 
+	cryptossh "golang.org/x/crypto/ssh"
+
+	"github.com/jmbustos1/remote-dev-access/core/device"
 	"github.com/jmbustos1/remote-dev-access/core/logx"
 	"github.com/jmbustos1/remote-dev-access/core/punch"
 	"github.com/jmbustos1/remote-dev-access/core/rendezvous"
@@ -27,12 +31,20 @@ import (
 var version = "dev"
 
 func main() {
-	home, _ := os.UserHomeDir()
-	cfgDir := filepath.Join(home, ".config", "rda")
+	cfgDir := device.Dir()
+	// Heredado: si no vienen por flags ni por el entorno, se leen de agent.env (así
+	// basta con correr `rda-agent`, sin `set -a; . agent.env`).
+	fileEnv := readEnvFile(filepath.Join(cfgDir, "agent.env"))
+	env := func(k string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return fileEnv[k]
+	}
 
-	url := flag.String("url", os.Getenv("RDA_URL"), "URL de la señalización (wss://…); env RDA_URL")
-	device := flag.String("device", os.Getenv("RDA_DEVICE"), "nombre de este PC; env RDA_DEVICE")
-	token := flag.String("token", os.Getenv("RDA_TOKEN"), "token de este PC; env RDA_TOKEN")
+	url := flag.String("url", os.Getenv("RDA_URL"), "heredado: URL de la señalización (wss://…); env RDA_URL")
+	name := flag.String("device", os.Getenv("RDA_DEVICE"), "heredado: nombre de este PC; env RDA_DEVICE")
+	token := flag.String("token", os.Getenv("RDA_TOKEN"), "heredado: token de este PC; env RDA_TOKEN")
 	useUPnP := flag.Bool("upnp", true, "pedirle al router un puerto reenviado (UPnP)")
 	port := flag.Uint("port", envUint("RDA_PORT"), "puerto UDP fijo, para un reenvío de puerto manual en el router (0 = al azar); env RDA_PORT")
 	hostKeyPath := flag.String("host-key", filepath.Join(cfgDir, "host_ed25519"), "llave SSH de este PC (se genera si no existe)")
@@ -77,20 +89,55 @@ func main() {
 		fmt.Fprintln(os.Stderr, "-port debe estar entre 1 y 65535")
 		os.Exit(2)
 	}
-	if *url == "" || *device == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "faltan -url, -device o -token (o RDA_URL, RDA_DEVICE, RDA_TOKEN)")
-		os.Exit(2)
-	}
-	log := logx.For(logx.StageSignaling)
-	log.Info("rda-agent iniciando", "version", version, "device", *device, "port", *port)
-
+	// Con qué identidad se conecta este PC, en orden:
+	//  1. token por flags o entorno (heredado, explícito);
+	//  2. la cuenta en la que está inscrito (`rda login`): sin token, con su llave;
+	//  3. el token de agent.env (heredado).
+	var sigCfg signaling.ClientConfig
+	var acct *device.Config
 	hostKey, err := sshserver.LoadOrCreateHostKey(*hostKeyPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "llave del PC:", err)
 		os.Exit(1)
 	}
-	if _, err := os.Stat(*authKeys); err != nil {
-		log.Warn("todavía no hay llaves autorizadas: copia la llave pública desde Ajustes de la app y córrela con -authorize", "file", *authKeys)
+	switch {
+	case *token != "":
+		if *url == "" || *name == "" {
+			fmt.Fprintln(os.Stderr, "con -token faltan -url y -device (o RDA_URL y RDA_DEVICE)")
+			os.Exit(2)
+		}
+		sigCfg = signaling.ClientConfig{URL: *url, Device: *name, Token: *token}
+	default:
+		c, err := device.Load(cfgDir)
+		switch {
+		case err == nil:
+			acct = c
+			signer, _, _, err := device.Key(cfgDir)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "llave del equipo:", err)
+				os.Exit(1)
+			}
+			hostKey, *name = signer, c.Device
+			sigCfg = c.Signaling(signer, "")
+		case !errors.Is(err, os.ErrNotExist):
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
+		case env("RDA_TOKEN") != "" && env("RDA_URL") != "" && env("RDA_DEVICE") != "":
+			*name = env("RDA_DEVICE")
+			sigCfg = signaling.ClientConfig{URL: env("RDA_URL"), Device: *name, Token: env("RDA_TOKEN")}
+		default:
+			fmt.Fprintln(os.Stderr, "este PC no está inscrito: corre `rda login` (o, heredado, pasa -url, -device y -token)")
+			os.Exit(2)
+		}
+	}
+	log := logx.For(logx.StageSignaling)
+	if acct != nil {
+		log.Info("rda-agent iniciando", "version", version, "device", *name, "cuenta", acct.AccountEmail, "port", *port)
+	} else {
+		log.Info("rda-agent iniciando", "version", version, "device", *name, "port", *port)
+		if _, err := os.Stat(*authKeys); err != nil {
+			log.Warn("todavía no hay llaves autorizadas: copia la llave pública desde Ajustes de la app y córrela con -authorize", "file", *authKeys)
+		}
 	}
 	if !sshserver.ValidSession(*tmuxSession) {
 		fmt.Fprintln(os.Stderr, "-tmux: solo letras, números, '-' y '_'")
@@ -108,12 +155,21 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info("tmux de rda listo", "version", tmuxVersion, "servidor", "tmux -L "+*tmuxSocket, "config", sshserver.TmuxConf)
-	ssh := sshserver.New(sshserver.Config{HostKey: hostKey, AuthorizedKeysFile: *authKeys})
+	ssh := sshserver.New(sshserver.Config{HostKey: hostKey, AuthorizedKeysFile: *authKeys, Trust: func() (cryptossh.PublicKey, string) {
+		if acct == nil {
+			return nil, ""
+		}
+		ca, err := acct.CAKey()
+		if err != nil {
+			return nil, ""
+		}
+		return ca, acct.Account
+	}})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	l := rendezvous.Listen(rendezvous.ListenerConfig{
-		Signaling: signaling.ClientConfig{URL: *url, Device: *device, Token: *token},
+		Signaling: sigCfg,
 		UPnP:      *useUPnP,
 		Port:      uint16(*port),
 		OnEvent: func(from string, s *punch.Session, e punch.Event) {
@@ -122,7 +178,7 @@ func main() {
 				log.Info("sesión conectada", "from", from, "peer", e.Addr, "rtt", e.RTT)
 			case punch.EvMessage:
 				if s != nil {
-					s.Send("eco desde " + *device + ": " + e.Text)
+					s.Send("eco desde " + *name + ": " + e.Text)
 				}
 			}
 		},
@@ -139,6 +195,22 @@ func main() {
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	<-sig
 	log.Info("rda-agent detenido")
+}
+
+// readEnvFile lee un archivo de líneas CLAVE=valor (agent.env). Vacío si no existe.
+func readEnvFile(path string) map[string]string {
+	out := map[string]string{}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "export "))
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(k, "#") {
+			out[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+		}
+	}
+	return out
 }
 
 // envUint lee un entero sin signo de la variable de entorno (0 si no está o no es válido).

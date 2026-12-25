@@ -196,7 +196,55 @@ primera vez tarda ~25 s porque la tarea de Fargate arranca en frío; se apaga so
 
 Las dos puntas necesitan una versión con relay (agente y cliente). Un agente antiguo ignora el pedido.
 
-## 10. Respaldo
+## 10. Cuentas: inscribir equipos sin token (fase 8, en prueba)
+
+Código hecho y probado en local; **todavía no está desplegado en AWS** (ver PLAN.md, fase 8).
+Convive con lo heredado: un equipo con `agent.env` y token sigue funcionando igual, pero los
+equipos de una cuenta y los heredados no se ven entre sí. La APK aún es heredada: **no migrar
+los PCs que usas desde el celular** hasta que la app sepa iniciar sesión.
+
+| Quiero… | Comando |
+|---|---|
+| Probar todo en esta máquina (panel, API y señalización en memoria) | `make web build && bin/rda serve-local` → http://127.0.0.1:8790 |
+| Inscribir este equipo | `rda login` (abre el navegador para aprobarlo); contra el local: `rda login -api http://127.0.0.1:8790` |
+| Inscribir un equipo sin pantalla | `rda login -no-browser` y, en otro equipo de la cuenta, `rda approve <código>` |
+| Ver la cuenta y sus equipos | `rda account` |
+| Dejar un equipo fuera | `rda revoke <equipo>` (o desde el panel) |
+| Quitar este equipo de la cuenta | `rda logout` |
+| Recibir conexiones | `rda-agent` (sin variables: usa la cuenta; si no hay, `~/.config/rda/agent.env`) |
+| App de escritorio (interruptor + estado) | `make app && bin/netspider` |
+| Terminal en otro equipo de la cuenta | `rda ssh <equipo>` (funciona aunque el agente de este PC esté corriendo) |
+
+- En el servidor local los correos (verificación, recuperar contraseña) se imprimen en su terminal.
+- Qué guarda un equipo inscrito: `~/.config/rda/account.json` (nada secreto) y su llave,
+  `~/.config/rda/host_ed25519`, que no sale del equipo.
+- Varias identidades en una máquina (pruebas): `RDA_HOME=/otra/carpeta rda login …`.
+- Desplegar: `make deploy-signaling` (la Lambda nueva sigue aceptando tokens),
+  `web/app/deploy/deploy.sh infra` y `web/app/deploy/deploy.sh sitio`. SES está en modo de
+  prueba: solo llega correo a direcciones verificadas hasta pedir el acceso de producción.
+
+### Administración y seguridad de la API de cuentas
+
+No hay llave de administrador: se administra con las credenciales de AWS, vía `scripts/admin.py`
+(`errores`, `logs`, `cuentas`, `equipos`, `verificar`, `desbloquear`, `cerrar-sesiones`, `revocar`,
+`borrar-cuenta`; sin argumentos muestra la ayuda).
+
+| Límite | Valor |
+|---|---|
+| Inicio de sesión | 10 intentos por correo y 40 por IP, cada 15 min |
+| Registro | 5 por correo y 10 por IP, por hora |
+| Recuperar contraseña | 3 por correo y 10 por IP, por hora |
+| Pedir una inscripción | 20 por IP, por hora |
+| Probar códigos de inscripción | 15 por cuenta, cada 10 min |
+| Señalización (WebSocket) | el límite de ráfaga y tasa de API Gateway (`signaling/terraform`) |
+
+- La API solo se alcanza por CloudFront: la Lambda rechaza lo que no traiga el header secreto que
+  CloudFront agrega, y la IP para los límites es la que CloudFront informa.
+- Se guardan solo hashes: contraseñas (bcrypt), sesiones, enlaces de correo y códigos de equipo.
+- Pendiente: tope de gasto propio para esta parte (hoy solo la alerta de presupuesto de la
+  señalización), AWS WAF si aparece abuso, y avisar por correo cuando se suma un equipo.
+
+## 11. Respaldo
 
 Tokens, contraseñas del keystore de la APK y el estado de Terraform están respaldados en una página
 privada de Notion, para reconstruir todo si se pierde un PC. Mantenerla al día al rotar un token o

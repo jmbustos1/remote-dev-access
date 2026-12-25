@@ -94,7 +94,7 @@ func TestBadTokenIsRejected(t *testing.T) {
 	for {
 		select {
 		case s := <-states:
-			if strings.Contains(s, "rechazado") {
+			if strings.Contains(s, "rechaz") {
 				return
 			}
 			if s == "connected" {

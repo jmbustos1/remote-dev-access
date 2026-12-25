@@ -19,17 +19,35 @@ import (
 	"github.com/jmbustos1/remote-dev-access/core/signaling"
 )
 
-// signalingFlags agrega -url, -device y -token (con fallback a RDA_URL, etc.).
+// current es la identidad de cuenta con que se armó la conexión (nil = heredado, con token).
+var current *enrolled
+
+// signalingFlags resuelve con qué identidad conectarse a la señalización:
+//   - heredado: -url, -device y -token (o RDA_URL, RDA_DEVICE, RDA_TOKEN);
+//   - si no hay token: la cuenta de este equipo (`rda login`), como cliente, para
+//     convivir con el agente que corra aquí mismo.
 func signalingFlags(fs *flag.FlagSet) func() signaling.ClientConfig {
-	url := fs.String("url", os.Getenv("RDA_URL"), "URL de la señalización; env RDA_URL")
-	device := fs.String("device", os.Getenv("RDA_DEVICE"), "nombre de este dispositivo; env RDA_DEVICE")
-	token := fs.String("token", os.Getenv("RDA_TOKEN"), "token de este dispositivo; env RDA_TOKEN")
+	url := fs.String("url", os.Getenv("RDA_URL"), "heredado: URL de la señalización; env RDA_URL")
+	device := fs.String("device", os.Getenv("RDA_DEVICE"), "heredado: nombre de este dispositivo; env RDA_DEVICE")
+	token := fs.String("token", os.Getenv("RDA_TOKEN"), "heredado: token de este dispositivo; env RDA_TOKEN")
+	var cached *signaling.ClientConfig
 	return func() signaling.ClientConfig {
-		if *url == "" || *device == "" || *token == "" {
-			fmt.Fprintln(os.Stderr, "faltan -url, -device o -token (o RDA_URL, RDA_DEVICE, RDA_TOKEN)")
-			os.Exit(2)
+		if cached != nil {
+			return *cached
 		}
-		return signaling.ClientConfig{URL: *url, Device: *device, Token: *token}
+		var cfg signaling.ClientConfig
+		if *token != "" {
+			if *url == "" || *device == "" {
+				fmt.Fprintln(os.Stderr, "con -token faltan -url y -device (o RDA_URL y RDA_DEVICE)")
+				os.Exit(2)
+			}
+			cfg = signaling.ClientConfig{URL: *url, Device: *device, Token: *token}
+		} else {
+			current = mustEnrolled()
+			cfg = current.cfg.Signaling(current.signer, signaling.RoleClient)
+		}
+		cached = &cfg
+		return cfg
 	}
 }
 

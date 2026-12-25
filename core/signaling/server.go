@@ -30,6 +30,9 @@ func NewServer(store Store) *Server {
 	return s
 }
 
+// Hub da acceso a la lógica (para montar otros servicios sobre el mismo store).
+func (s *Server) Hub() *Hub { return s.hub }
+
 // UseRelay activa la acción "relay" (ver Hub). Llamar antes de atender conexiones.
 func (s *Server) UseRelay(p RelayProvider, secret []byte) {
 	s.hub.Relay, s.hub.RelaySecret = p, secret
@@ -61,7 +64,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	connID := hex.EncodeToString(idb)
 
 	// Igual que $connect en API Gateway: si falla la autenticación, no hay WebSocket.
-	if err := s.hub.Connect(r.Context(), connID, device, token); err != nil {
+	if err := s.hub.ConnectAs(r.Context(), connID, device, token, r.Header.Get(HeaderRole)); err != nil {
 		log.Warn("conexión rechazada", "device", device, "err", err)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return

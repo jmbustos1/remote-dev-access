@@ -74,10 +74,19 @@ func main() {
 	}
 	p := &poster{cfg: cfg}
 	db := dynamodb.NewFromConfig(cfg)
-	hub := &signaling.Hub{
-		Store:  &dynamoStore{db: db, table: os.Getenv("RDA_TABLA")},
-		Poster: p,
+	store := &dynamoStore{db: db, table: os.Getenv("RDA_TABLA")}
+	// La misma imagen sirve dos funciones: la señalización (WebSocket) y, con
+	// RDA_MODO=cuentas, la API de cuentas (HTTP). Ver cuentas.go.
+	if os.Getenv("RDA_MODO") == "cuentas" {
+		h, err := cuentas(context.Background(), cfg, store, os.Getenv)
+		if err != nil {
+			slog.Error("API de cuentas", "err", err)
+			os.Exit(1)
+		}
+		lambda.Start(serveHTTP(h, os.Getenv("RDA_ORIGIN_SECRET")))
+		return
 	}
+	hub := &signaling.Hub{Store: store, Poster: p}
 	// Relay bajo demanda (opcional): sin estas variables, la acción "relay" responde que no hay.
 	if r := newFargateRelay(db, os.Getenv("RDA_TABLA"), cfg, os.Getenv); r != nil && len(os.Getenv("RDA_RELAY_SECRET")) >= 16 {
 		hub.Relay, hub.RelaySecret = r, []byte(os.Getenv("RDA_RELAY_SECRET"))
@@ -93,7 +102,7 @@ func main() {
 		case "$connect":
 			device := header(req.Headers, signaling.HeaderDevice)
 			token := strings.TrimPrefix(header(req.Headers, signaling.HeaderAuth), "Bearer ")
-			if err := hub.Connect(ctx, rc.ConnectionID, device, token); err != nil {
+			if err := hub.ConnectAs(ctx, rc.ConnectionID, device, token, header(req.Headers, signaling.HeaderRole)); err != nil {
 				// Nunca loguear el token.
 				log.Warn("conexión rechazada", "device", device, "ip", rc.Identity.SourceIP)
 				return events.APIGatewayProxyResponse{StatusCode: http.StatusUnauthorized}, nil

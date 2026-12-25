@@ -57,6 +57,9 @@ func Fingerprint(authorized string) string {
 // Options de una terminal.
 type Options struct {
 	PrivateKeyPEM string
+	// Cert es el certificado de esta llave firmado por la cuenta (línea authorized_keys).
+	// Con él, los PCs de la cuenta aceptan a este equipo sin conocerlo de antes.
+	Cert string
 	// KnownHostKey es la llave del PC recordada de la vez anterior (línea
 	// authorized_keys). Vacía = primera vez: se acepta y se informa en HostKey
 	// para guardarla ("trust on first use", como el known_hosts de OpenSSH).
@@ -87,9 +90,22 @@ func Open(conn net.Conn, o Options) (*Terminal, error) {
 		return nil, fmt.Errorf("llave privada inválida: %w", err)
 	}
 	t := &Terminal{}
+	signers := []ssh.Signer{signer}
+	if o.Cert != "" {
+		k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(o.Cert))
+		cert, ok := k.(*ssh.Certificate)
+		if err != nil || !ok {
+			return nil, fmt.Errorf("certificado inválido: vuelve a inscribir este equipo")
+		}
+		cs, err := ssh.NewCertSigner(cert, signer)
+		if err != nil {
+			return nil, fmt.Errorf("el certificado no corresponde a la llave de este equipo: %w", err)
+		}
+		signers = []ssh.Signer{cs, signer}
+	}
 	cfg := &ssh.ClientConfig{
 		User: "rda",
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(signers...)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			line := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key)))
 			t.hostKey = line

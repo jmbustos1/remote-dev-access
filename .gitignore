@@ -23,3 +23,10 @@ android/app/libs/
 # Secretos
 *.pem
 .env
+
+# Interfaz compilada que se incrusta en la app de escritorio (make app la regenera)
+desktop/dist/*
+!desktop/dist/.gitkeep
+
+__pycache__/
+/lambda

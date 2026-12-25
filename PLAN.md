@@ -272,19 +272,33 @@ Piezas:
 > compilar). Para un producto: **un comando y un clic**, sin depender del celular. Análisis de
 > negocio en Notion ("Producto: cómo escalarlo").
 
-**8a. Inscripción con código** (flujo de autorización de dispositivos, RFC 8628, como `gh auth login`):
-- `rda login` en el PC nuevo pide a la señalización un código corto de un solo uso (vence en
-  10 min) y muestra un enlace. Se aprueba desde **cualquier** lugar con sesión: el navegador del
-  mismo PC (panel web), otro PC ya inscrito (`rda approve K7M-42Q`) o el celular.
-- La señalización crea el dispositivo y entrega el token **directo al agente que espera**: nadie
-  lo copia. En el mismo paso, el PC recibe quién puede entrar, y los clientes reciben la huella
-  del PC por un canal autenticado (sin confiar a ciegas la primera vez).
-- Contra el robo del código: las dos pantallas muestran el nombre del PC y emojis derivados de su llave.
+> **Estado (2026-12-25):** hechos y probados en local 8a, 8c, 8d (parte 1) y 8f (1 y 3, con la ventana
+> en el navegador en vez de Wails): `core/account`, `core/device`, `core/agentd`, `desktop/`, `web/app/`,
+> comandos `rda login/approve/account/revoke/logout/serve-local`. Contrato en `docs/api-cuentas.md`, uso
+> en `docs/operar.md` §10. **Falta:** desplegar en AWS (Terraform en `web/app/deploy/`), que la APK
+> inicie sesión (hasta entonces el celular solo ve equipos heredados), acceso de producción de SES,
+> empaquetar la app de escritorio (Wails) y 8e.
+
+**8a. Inscripción sin copiar nada** (decidido el 2026-12-25; animación en `docs/animaciones/inscripcion.html`):
+- **Ningún secreto viaja.** Cada equipo crea su par de llaves y la privada no sale de él. Desaparece el
+  token: el equipo entra a la señalización firmando un reto, y la tabla guarda su llave pública.
+- **Camino por defecto: iniciar sesión en el equipo nuevo.** La app abre el navegador ahí mismo, se
+  entra con Google o GitHub y se aprieta "Agregar este equipo". Un clic, sin código.
+- **Alternativa: código corto** (flujo de dispositivos, RFC 8628, como `gh auth login`), para cuando no
+  se puede o no se quiere iniciar sesión en ese equipo: servidores sin pantalla y equipos de otra
+  persona (sesión de ayuda). El equipo muestra un código de un solo uso (vence en 10 min) y se
+  aprueba desde cualquier lugar con sesión: panel web, celular u otro PC (`rda approve K7M-42Q`).
+  Contra el engaño: la página de aprobación muestra el nombre del equipo y el código, y el dueño
+  comprueba que sea el de la pantalla del equipo nuevo (sin emojis: decisión del 2026-12-25).
+- Se aprueba una vez por equipo, no por conexión. En el mismo paso el equipo recibe su certificado y
+  la llave pública de la cuenta (8d), así que no hay `authorized_keys` ni `known_hosts` a mano.
 
 **8b. Binarios publicados + `install.sh`** (GitHub Releases con goreleaser): sin Go, git ni make.
 En Windows, un script que además configure WSL con el modo mirrored (después, agente nativo).
 
-**8c. Panel web y cuentas:** todo cuelga de una cuenta (inicio de sesión con Google o GitHub).
+**8c. Panel web y cuentas:** todo cuelga de una cuenta. Inicio de sesión con correo y contraseña,
+verificación del correo y recuperación de contraseña por correo (SES de aetern.dev), como en exwood
+(decidido el 2026-12-25; Google o GitHub quedan para después).
 El panel solo administra (PCs, en línea, accesos, revocar, historial); las terminales siguen
 P2P y el panel nunca ve su contenido. S3 + CloudFront + API Gateway + Lambda + la DynamoDB de hoy.
 

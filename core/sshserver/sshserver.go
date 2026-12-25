@@ -5,9 +5,12 @@
 // los streams que llegan por el canal P2P (paquete tunnel). Corre con el mismo
 // usuario que el agente y su única función es darle una terminal (pty) con tmux.
 //
-// Autenticación: solo llave pública. Las llaves autorizadas están en un archivo
-// estilo authorized_keys (por defecto ~/.config/rda/authorized_keys), que se relee
-// en cada intento: autorizar un celular nuevo no requiere reiniciar el agente.
+// Autenticación: solo llave pública, de dos formas.
+//   - Equipos de la cuenta: presentan un certificado firmado por la llave de la cuenta
+//     (ver core/account). Este PC solo necesita conocer esa llave pública: un equipo
+//     recién inscrito entra sin que nadie lo agregue aquí.
+//   - Heredado: llaves sueltas en un archivo estilo authorized_keys (por defecto
+//     ~/.config/rda/authorized_keys), que se relee en cada intento.
 package sshserver
 
 import (
@@ -61,6 +64,9 @@ func ValidSession(name string) bool {
 type Config struct {
 	HostKey            ssh.Signer
 	AuthorizedKeysFile string
+	// Trust devuelve la llave pública de la cuenta y su identificador, o nil si este PC
+	// no está inscrito. Se consulta en cada intento: inscribir no requiere reiniciar.
+	Trust func() (ca ssh.PublicKey, account string)
 	// Command reemplaza a tmux (tests).
 	Command []string
 }
@@ -81,6 +87,9 @@ func New(cfg Config) *Server {
 func (s *Server) checkKey(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 	log := logx.For(logx.StageSSH)
 	fp := ssh.FingerprintSHA256(key)
+	if cert, ok := key.(*ssh.Certificate); ok {
+		return s.checkCert(cert)
+	}
 	data, err := os.ReadFile(s.cfg.AuthorizedKeysFile)
 	if err != nil {
 		log.Warn("no se pudo leer authorized_keys", "file", s.cfg.AuthorizedKeysFile, "err", err)
@@ -99,6 +108,30 @@ func (s *Server) checkKey(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permis
 	}
 	log.Warn("llave NO autorizada (agrégala con: rda-agent -authorize '<llave pública>')", "fingerprint", fp)
 	return nil, fmt.Errorf("llave %s no autorizada", fp)
+}
+
+// checkCert acepta un certificado solo si lo firmó la llave de la cuenta de este PC y
+// es para esa cuenta. Un equipo revocado no llega hasta aquí: la señalización ya no
+// le entrega sus pedidos.
+func (s *Server) checkCert(cert *ssh.Certificate) (*ssh.Permissions, error) {
+	log := logx.For(logx.StageSSH)
+	if s.cfg.Trust == nil {
+		return nil, errors.New("este PC no acepta certificados")
+	}
+	ca, account := s.cfg.Trust()
+	if ca == nil || account == "" {
+		return nil, errors.New("este PC no está inscrito en una cuenta")
+	}
+	if cert.CertType != ssh.UserCert || !bytes.Equal(cert.SignatureKey.Marshal(), ca.Marshal()) {
+		log.Warn("certificado de otra cuenta: rechazado", "equipo", cert.KeyId)
+		return nil, errors.New("certificado no firmado por la cuenta de este PC")
+	}
+	if err := (&ssh.CertChecker{}).CheckCert(account, cert); err != nil {
+		log.Warn("certificado inválido", "equipo", cert.KeyId, "err", err)
+		return nil, err
+	}
+	log.Info("equipo de la cuenta aceptado", "equipo", cert.KeyId)
+	return &ssh.Permissions{Extensions: map[string]string{"comment": cert.KeyId}}, nil
 }
 
 // Handle hace el handshake SSH sobre conn y atiende sus canales. Bloquea.

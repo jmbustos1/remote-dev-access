@@ -1,0 +1,5 @@
+.terraform/
+*.tfstate*
+.build/
+terraform.tfvars
+backend.hcl

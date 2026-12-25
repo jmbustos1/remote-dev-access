@@ -16,16 +16,14 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/jmbustos1/remote-dev-access/core/device"
 	"github.com/jmbustos1/remote-dev-access/core/logx"
 	"github.com/jmbustos1/remote-dev-access/core/rendezvous"
 	"github.com/jmbustos1/remote-dev-access/core/sshclient"
 	"github.com/jmbustos1/remote-dev-access/core/tunnel"
 )
 
-func rdaDir() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, ".config", "rda")
-}
+func rdaDir() string { return device.Dir() }
 
 // rda keygen: crea la llave SSH de este dispositivo (lo mismo que hace la app).
 func cmdKeygen(args []string) int {
@@ -74,19 +72,47 @@ func cmdSSH(args []string) int {
 		return 2
 	}
 	pc, command := fs.Arg(0), strings.Join(fs.Args()[1:], " ")
-	priv, err := os.ReadFile(*keyPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "no hay llave en %s: créala con `rda keygen`\n", *keyPath)
-		return 1
-	}
+	sigCfg := cfg()
+	me := sigCfg.Device // nombre de este equipo, para su sesión de tmux
+	var priv []byte
+	var cert string
 	knownPath := filepath.Join(rdaDir(), "known_hosts")
-	known := readKnown(knownPath, pc)
+	known := ""
+	if current != nil {
+		// Equipo de una cuenta: su llave, con el certificado que firmó la cuenta.
+		priv, cert, me = []byte(current.pem), current.cfg.Cert, current.cfg.Device
+	} else {
+		var err error
+		if priv, err = os.ReadFile(*keyPath); err != nil {
+			fmt.Fprintf(os.Stderr, "no hay llave en %s: créala con `rda keygen`\n", *keyPath)
+			return 1
+		}
+		known = readKnown(knownPath, pc)
+	}
 
-	d := rendezvous.NewDialer(rendezvous.DialerConfig{Signaling: cfg(), UPnP: *useUPnP, ForceRelay: *forceRelay, BlockDirect: *noDirect})
+	d := rendezvous.NewDialer(rendezvous.DialerConfig{Signaling: sigCfg, UPnP: *useUPnP, ForceRelay: *forceRelay, BlockDirect: *noDirect})
 	defer d.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second) // cubre el arranque en frío del relay (RelayStart)
 	defer cancel()
 	start := time.Now()
+	if current != nil {
+		// La llave del PC la da la cuenta (canal autenticado): no se confía a ciegas
+		// la primera vez, y un equipo que no es de la cuenta no pasa.
+		devs, err := d.Devices(ctx)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return 1
+		}
+		for _, dv := range devs {
+			if dv.Name == pc {
+				known = dv.Key
+			}
+		}
+		if known == "" {
+			fmt.Fprintf(os.Stderr, "%q no es un equipo de tu cuenta (míralos con `rda account`)\n", pc)
+			return 1
+		}
+	}
 	s, err := d.Connect(ctx, pc, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -109,9 +135,9 @@ func cmdSSH(args []string) int {
 	// "< archivo" van bytes tal cual (un pty cambiaría \n por \r\n y rompería binarios).
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 	if *session == "" {
-		*session = cfg().Device
+		*session = me
 	}
-	o := sshclient.Options{PrivateKeyPEM: string(priv), KnownHostKey: known, Command: command, Session: *session, Stdout: os.Stdout, Stderr: os.Stderr}
+	o := sshclient.Options{PrivateKeyPEM: string(priv), Cert: cert, KnownHostKey: known, Command: command, Session: *session, Stdout: os.Stdout, Stderr: os.Stderr}
 	if interactive {
 		o.Cols, o.Rows, _ = term.GetSize(int(os.Stdout.Fd()))
 		o.Term = os.Getenv("TERM")
@@ -122,7 +148,7 @@ func cmdSSH(args []string) int {
 		return 1
 	}
 	defer t.Close()
-	if known == "" {
+	if known == "" && current == nil {
 		appendKnown(knownPath, pc, t.HostKey())
 	}
 	if command == "" {

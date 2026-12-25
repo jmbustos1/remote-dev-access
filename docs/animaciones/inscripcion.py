@@ -25,7 +25,7 @@ NODOS = [
     {"id": "sig", "etq": "Señalización", "sub": "WebSocket + Lambda", "x": 432, "y": 190, "tipo": "aws", "w": 168},
     {"id": "kms", "etq": "KMS", "sub": "llave de la cuenta", "x": 688, "y": 190, "tipo": "aws", "w": 140},
     {"id": "nuevo", "etq": "PC nuevo", "sub": "app de escritorio", "x": 104, "y": 300, "w": 150},
-    {"id": "tu", "etq": "Tú, con sesión", "sub": "navegador / celular", "x": 432, "y": 420, "w": 160},
+    {"id": "tu", "etq": "Tú, con sesión", "sub": "navegador del PC nuevo, u otro", "x": 432, "y": 420, "w": 232},
     {"id": "viejo", "etq": "PC ya inscrito", "sub": "pc-casa", "x": 716, "y": 420, "w": 140},
 ]
 GRUPOS = [{"x": 330, "y": 16, "w": 446, "h": 226, "etq": "AWS"}]
@@ -187,12 +187,12 @@ func start(ctx context.Context, req EnrollStart) (EnrollCodes, error) {
             ["device_code", "reservado, pero vive 10 min y solo sirve para preguntar el resultado"]],
        activos=["api"], ms=7000)
 
-cuadro(DIS + "la app muestra el código y cuatro emojis calculados de su llave pública, y se queda preguntando cada 5 s. "
-       "Todavía no es parte de nada: en la tabla solo hay una solicitud pendiente.",
+cuadro(DIS + "la app abre el navegador de ESE MISMO PC en la página de aprobación, con el código ya puesto en el enlace, "
+       "y además lo muestra en pantalla. Después se queda "
+       "preguntando cada 5 s. Todavía no es parte de nada: en la tabla solo hay una solicitud pendiente.",
        "desktop/enroll.go (propuesto)", r'''
 ui.Show("Código: " + codes.UserCode)         // K7M-42Q
-ui.Show("Huella: " + emojis(pub))            // 🦊 🌵 🚀 🎲
-ui.Show("Apruébalo en " + codes.VerifyURL)
+browser.Open(codes.VerifyURL + "?code=" + codes.UserCode)
 
 for {
     time.Sleep(5 * time.Second)
@@ -204,11 +204,12 @@ for {
 }
 ''', 6, [pk("senal", "POST /enroll/poll", "nuevo", "api"),
          pk("senal", '{"state":"pending"}', "api", "nuevo", espera=1100, dy=26)],
-       pantalla="K7M-42Q   🦊 🌵 🚀 🎲", nodos={"nuevo": "activo"})
+       pantalla="K7M-42Q", nodos={"nuevo": "activo"})
 
-cuadro(DIS + "ahora tú, desde cualquier lugar donde YA tengas sesión (el navegador, el celular u otro PC con "
-       "`rda approve K7M-42Q`), escribes el código. La API te muestra qué equipo es: su nombre y sus emojis. Los "
-       "comparas con la pantalla del PC nuevo. Si alguien te engañó para que escribas SU código, los emojis no calzan.",
+cuadro(DIS + "CAMINO NORMAL: en el navegador que se abrió inicias sesión (Google o GitHub) y la página ya sabe qué "
+       "equipo es: no escribes ningún código, solo confirmas. CAMINO ALTERNATIVO (equipo sin pantalla, o de otra "
+       "persona): escribes el código desde donde ya tengas sesión, o `rda approve K7M-42Q` en otro PC. En los dos, "
+       "la página muestra el nombre del equipo y el código: si alguien te pasó SU enlace, el código no es el de tu pantalla.",
        "accounts/lambda/activate.go (propuesto)", r'''
 func lookup(ctx context.Context, s Session, userCode string) (Pending, error) {
     if s.Account == "" {
@@ -221,12 +222,12 @@ func lookup(ctx context.Context, s Session, userCode string) (Pending, error) {
     if err != nil {
         return Pending{}, ErrNoSuchCode
     }
-    return Pending{Name: p.Name, Emojis: emojis(p.PubKey)}, nil
+    return Pending{Name: p.Name, Fingerprint: fingerprint(p.PubKey)}, nil
 }
 ''', 11, [pk("senal", "GET /activate?code=K7M-42Q  (+ cookie de sesión)", "tu", "api"),
-          pk("senal", "legion · 🦊 🌵 🚀 🎲", "api", "tu", espera=1200, dy=26)],
+          pk("senal", "legion · K7M-42Q", "api", "tu", espera=1200, dy=26)],
        red=[["user_code", "inútil solo: hace falta TU sesión para aprobarlo, y vence en 10 min"]],
-       activos=["tu"], detalle="pantalla de aprobación: ¿Agregar \"legion\" 🦊 🌵 🚀 🎲 a tu cuenta?", ms=7500)
+       activos=["tu"], detalle="pantalla de aprobación: ¿Agregar \"legion\" (código K7M-42Q) a tu cuenta?", ms=7500)
 
 cuadro(DIS + "apruebas. La API arma un certificado que dice \"esta llave pública es el equipo legion de la cuenta "
        "jose\" y le pide a KMS que lo firme con la llave de la cuenta. Después crea el dispositivo en la tabla, con su "

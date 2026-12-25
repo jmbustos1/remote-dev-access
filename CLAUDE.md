@@ -72,6 +72,8 @@ Receta completa para actualizar el Mac: docs/operar.md §5.
 | `core/punch`, `core/stun`, `core/natlab` | Hole punching, STUN, experimento NAT |
 | `core/tunnel`, `core/sshserver`, `core/sshclient` | QUIC sobre el socket del punching, SSH embebido |
 | `core/signaling`, `core/rendezvous`, `signaling/` | Señalización (cliente, offer/answer, Lambda + Terraform) |
+| `core/account`, `core/device`, `core/agentd` | Cuentas e inscripción de equipos (fase 8), identidad del equipo, agente con interruptor |
+| `desktop/`, `web/app/` | App de escritorio (`bin/netspider`) y panel web (Next.js estático); contrato en docs/api-cuentas.md |
 | `core/mobile`, `android/` | API gomobile y la APK (Kotlin + Compose, terminal xterm.js) |
 | `agent/`, `cli/` | `rda-agent` (en cada PC) y `rda` (stun, natlab, ssh, keygen…) |
 | `scripts/` | `register-pc.sh`, `emu-test.sh` |
