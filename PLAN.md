@@ -313,7 +313,21 @@ escriben en el mismo tmux) y **solo mirar** (`tmux attach -r`). Ejemplo: ayudar 
    "X quiere entrar: Permitir / Rechazar" por ahora: el interruptor ya es el consentimiento.
 4. Más adelante: ícono en la barra de menú (como Tailscale). Por ahora no.
 
-**Orden propuesto:** 8f.1 → `rda approve` (8a sin web) → 8b → 8f.2–3 → 8c → 8d → 8e (cuentas distintas).
+**8g. Reenvío de puertos** (decidido el 2026-12-25): hoy el túnel solo entrega una terminal. Con
+reenvío de puertos por SSH (el `-L` de ssh; canales `direct-tcpip` en `core/sshserver`), un comando
+como `forward legion 3000` deja abrir en el navegador local un servicio que corre en el otro equipo
+(un dashboard, una API, un servidor de desarrollo). Cubre la mayor parte de lo que da una VPN sin
+crear una interfaz de red. El agente debe limitar a qué destinos se puede reenviar (por defecto,
+solo `localhost` del propio equipo). Una interfaz de red completa (tipo WireGuard) queda fuera por ahora.
+
+**8h. Landing y lista de espera:** `web/landing/` (Next.js estático), destino `netspider.aetern.dev`.
+Nombre de trabajo del producto: NetSpider.
+
+**Descartado:** servidor MCP. El agente de código ya entra a la máquina por la terminal y trabaja
+ahí; una capa MCP encima no agrega nada.
+
+**Orden propuesto:** landing (8h) → relay (5e) → 8f.1 → `rda approve` (8a sin web) → 8b → 8g →
+8f.2–3 → 8c → 8d → 8e (cuentas distintas).
 
 **Orden:** 0 → 1 → APK mínima → 2 → 2b → 3 → 4 (hechas). Ahora, fase 5 en este orden:
 **5f (arranque automático) → 5d (camino iterativo; código hecho el 11/11, falta la prueba real) → validar en uso real → 5e (relay)**, y después 7.
