@@ -40,7 +40,8 @@ function Devices({ guard }: { guard: (e: unknown) => boolean }) {
     const id = setInterval(() => { if (!document.hidden && !confirm) api.devices().then((r) => setDevices(r.devices ?? []), () => {}); }, 15000);
     return () => clearInterval(id);
   }, [confirm]);
-  useEffect(() => { if (params.get("dialog") === "add") setAdding(true); }, [params]);
+  const dialog = params.get("dialog"); // add | add-phone
+  useEffect(() => { if (dialog === "add" || dialog === "add-phone") setAdding(true); }, [dialog]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -186,7 +187,7 @@ function Devices({ guard }: { guard: (e: unknown) => boolean }) {
         </>
       )}
 
-      <AddDeviceDialog open={adding} onClose={() => setAdding(false)} />
+      <AddDeviceDialog open={adding} onClose={() => setAdding(false)} onAdded={load} initial={dialog === "add-phone" ? "phone" : "pc"} />
 
       <Modal open={!!confirm} onClose={() => { if (!busy) setConfirm(null); }} title={confirm ? t(`${confirm.action}.h`, { name: confirm.device.name }) : ""}>
         {confirm && (

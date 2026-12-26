@@ -128,11 +128,25 @@ func (s *Service) Handler() http.Handler {
 	})
 
 	post("/api/enroll/start", func(ctx context.Context, r *req) (any, error) {
-		var in struct{ Name, Kind, Pubkey string }
+		var in struct{ Name, Kind, Pubkey, Ticket string }
 		if err := r.json(&in); err != nil {
 			return nil, err
 		}
-		return s.EnrollStart(ctx, in.Name, in.Kind, in.Pubkey, r.ip())
+		return s.EnrollStart(ctx, in.Name, in.Kind, in.Pubkey, r.ip(), in.Ticket)
+	})
+	post("/api/enroll/ticket", func(ctx context.Context, r *req) (any, error) {
+		a, err := r.account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.NewTicket(ctx, a.ID)
+	})
+	get("/api/enroll/ticket", func(ctx context.Context, r *req) (any, error) {
+		a, err := r.account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return s.TicketState(ctx, a.ID, r.r.URL.Query().Get("ticket"))
 	})
 	post("/api/enroll/poll", func(ctx context.Context, r *req) (any, error) {
 		var in struct {

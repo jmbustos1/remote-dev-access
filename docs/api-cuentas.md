@@ -33,6 +33,23 @@ llave del equipo (`Authorization: RDA-Device …`).
 | `POST /api/enroll/approve` | sí | `{code}` | `{device}` |
 | `POST /api/enroll/deny` | sí | `{code}` | `{ok: true}` |
 
+### Teléfono por QR
+
+El panel muestra un QR que cambia cada minuto; el teléfono lo abre con su cámara y queda
+pidiendo entrar sin iniciar sesión ni escribir nada. El dueño confirma en el panel.
+
+| Método y ruta | Sesión | Cuerpo | Respuesta |
+|---|---|---|---|
+| `POST /api/enroll/ticket` | sí | — | `{ticket, url, expires_in}`: `url` es lo que va en el QR (`/phone/?ticket=…`); vale 60 s y una sola vez |
+| `GET /api/enroll/ticket?ticket=…` | sí | — | `{state}`: `waiting` (nadie lo usó), `expired`, o `scanned` con `{name, kind, code, fingerprint, expires_in}` |
+| `POST /api/enroll/start` | no | `{name, kind, pubkey, ticket}` | igual que sin `ticket`; el pedido queda asociado al panel que mostró el QR |
+
+- Con `scanned`, el panel muestra el equipo y su `code` y aprueba o rechaza con las rutas de siempre
+  (`/api/enroll/approve`, `/api/enroll/deny`). El teléfono muestra ese mismo código: se comparan.
+- Página `/phone/?ticket=…`: es adonde lleva el QR. Tiene un botón que abre la app con
+  `intent://enroll?ticket=<ticket>&api=<origen>#Intent;scheme=netspider;package=dev.jmbustos.rda;end`
+  (`api` = origen del panel, codificado) y, si la app no está instalada, dice cómo conseguirla.
+
 - `kind`: `pc` o `phone`. `pubkey`: línea `ssh-ed25519 AAAA…`. `state`: `pending`, `approved`,
   `denied` o `expired`.
 - `verify_url_complete` = `verify_url` + `?code=<user_code>`: la app la abre en el navegador del
@@ -53,7 +70,7 @@ Fechas en RFC 3339; `last_seen` puede venir vacío.
 ## Páginas del panel
 
 `/login`, `/register`, `/forgot`, `/reset?token=…`, `/verify?token=…`, `/activate?code=…`
-(aprobar un equipo) y `/` (equipos de la cuenta).
+(aprobar un equipo), `/phone?ticket=…` (adonde lleva el QR; no requiere sesión) y `/` (equipos de la cuenta).
 
 ## API local de la app de escritorio
 

@@ -51,7 +51,7 @@ fun TerminalScreen() {
         Modifier.background(Color(0xFF1E1E1E)).safeDrawingPadding(),
     ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { TerminalController.hide() }) { Text("‹ PCs") }
+            TextButton(shape = Sq, onClick = { TerminalController.hide() }) { Text("‹ PCs") }
             Text(
                 "${st.pc} · " + when (st.phase) {
                     TermPhase.Opening -> "abriendo…"
@@ -62,13 +62,13 @@ fun TerminalScreen() {
                 color = Color.LightGray, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { TerminalController.setFont(st.fontSize - 1) }) { Text("A−") }
-            TextButton(onClick = { TerminalController.setFont(st.fontSize + 1) }) { Text("A+") }
+            TextButton(shape = Sq, onClick = { TerminalController.setFont(st.fontSize - 1) }) { Text("A−") }
+            TextButton(shape = Sq, onClick = { TerminalController.setFont(st.fontSize + 1) }) { Text("A+") }
         }
         if (st.phase == TermPhase.Closed) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(st.message, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
-                Button(onClick = { TerminalController.show(st.pc) }) { Text("Reabrir") }
+                Button(shape = Sq, onClick = { TerminalController.show(st.pc) }) { Text("Reabrir") }
             }
         }
         AndroidView(
@@ -95,7 +95,7 @@ private val keyPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
 @Composable
 private fun KeyButton(label: String, onClick: (android.content.Context) -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    OutlinedButton(
+    OutlinedButton(shape = Sq, 
         onClick = { onClick(ctx) },
         contentPadding = keyPadding,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),

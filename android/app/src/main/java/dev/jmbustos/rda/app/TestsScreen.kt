@@ -64,7 +64,7 @@ fun TestsScreen(modifier: Modifier = Modifier) {
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Button(
+                    Button(shape = Sq, 
                         enabled = !running,
                         onClick = {
                             running = true

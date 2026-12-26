@@ -82,6 +82,9 @@ const (
 	ResetTTL   = 30 * time.Minute
 	SessionTTL = 30 * 24 * time.Hour
 	PollEvery  = 3 // segundos entre preguntas del equipo que espera
+	// TicketTTL: cuánto vale el QR del panel. Corto, porque basta verlo para usarlo;
+	// igual quien lo use queda esperando la confirmación del dueño.
+	TicketTTL = 60 * time.Second
 )
 
 // Tipos de token de un solo uso (y de sesión).
@@ -89,6 +92,8 @@ const (
 	tokVerify  = "verify"
 	tokReset   = "reset"
 	tokSession = "session"
+	tokTicket  = "ticket"  // QR del panel sin usar → cuenta que lo mostró
+	tokScanned = "scanned" // QR ya usado → "cuenta|código" del pedido que generó
 )
 
 // Store guarda cuentas, tokens e inscripciones. Los dispositivos son los mismos de

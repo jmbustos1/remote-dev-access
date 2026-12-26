@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { codeOk, formatCode } from "@/lib/format";
 import { useLang } from "./providers";
+import PhoneEnroll from "./phone-enroll";
 import { Modal } from "./ui";
 
 /** Campo de código (K7M-42Q) + botón; al enviar va a /activate?code=… */
@@ -30,11 +31,27 @@ export function CodeForm({ submitLabel, autoFocus, initial = "" }: { submitLabel
   );
 }
 
-export default function AddDeviceDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+type Mode = "pc" | "phone";
+
+export default function AddDeviceDialog({ open, onClose, onAdded, initial = "pc" }: { open: boolean; onClose: () => void; onAdded?: () => void; initial?: Mode }) {
   const { t } = useLang();
+  const [mode, setMode] = useState<Mode>(initial);
+  useEffect(() => { if (open) setMode(initial); }, [open, initial]);
   return (
     <Modal open={open} onClose={onClose} title={t("add.h")} wide>
       <p className="modal-lede">{t("add.p")}</p>
+      <div className="seg seg-tabs" role="group" aria-label={t("add.tab")}>
+        <button type="button" aria-pressed={mode === "pc"} onClick={() => setMode("pc")}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="12" height="12" /></svg>{t("add.tab.pc")}
+        </button>
+        <button type="button" aria-pressed={mode === "phone"} onClick={() => setMode("phone")}>
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 14.5 14h-13z" /></svg>{t("add.tab.phone")}
+        </button>
+      </div>
+      {mode === "phone" ? (
+        /* Solo existe mientras el diálogo está abierto en esta pestaña: al cerrar deja de rotar y de preguntar. */
+        <PhoneEnroll onAdded={() => onAdded?.()} onDone={onClose} />
+      ) : (
       <div className="ways">
         <section className="way" aria-labelledby="way-a">
           <p className="way-tag"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="6" /></svg>{t("add.a.tag")}</p>
@@ -58,6 +75,7 @@ export default function AddDeviceDialog({ open, onClose }: { open: boolean; onCl
           <CodeForm submitLabel={t("add.go")} />
         </section>
       </div>
+      )}
     </Modal>
   );
 }

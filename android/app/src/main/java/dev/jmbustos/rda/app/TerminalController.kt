@@ -181,12 +181,22 @@ object TerminalController : TerminalListener {
             fail("falta la llave SSH: créala en Ajustes y autorízala en el PC")
             return
         }
-        val known = settings.knownHostKey(pc) ?: ""
+        // En una cuenta: certificado de este teléfono y la llave del PC que informa la
+        // cuenta. Heredado: la llave recordada la primera vez.
+        val acct = settings.loadAccount()
+        val known = if (acct != null) {
+            ConnectController.state.value.devices.firstOrNull { it.name == pc }?.key ?: ""
+        } else {
+            settings.knownHostKey(pc) ?: ""
+        }
         val c = cols
         val r = rows
         io.execute {
             LogStore.app("INFO", "abriendo terminal", "pc=$pc cols=$c rows=$r")
-            runCatching { session.openTerminal(key, known, c.toLong(), r.toLong(), "", this) }
+            runCatching {
+                if (acct != null) session.openTerminalAccount(key, acct.cert, known, c.toLong(), r.toLong(), "", this)
+                else session.openTerminal(key, known, c.toLong(), r.toLong(), "", this)
+            }
                 .onSuccess { t ->
                     terminal = t
                     // Carrera: si el tamaño cambió mientras se abría (la página carga
@@ -195,7 +205,7 @@ object TerminalController : TerminalListener {
                         LogStore.app("DEBUG", "tamaño cambió mientras abría la terminal", "antes=${c}x$r ahora=${cols}x$rows")
                         runCatching { t.resize(cols.toLong(), rows.toLong()) }
                     }
-                    if (known.isEmpty()) settings.rememberHostKey(pc, t.hostKey())
+                    if (acct == null && known.isEmpty()) settings.rememberHostKey(pc, t.hostKey())
                     _state.update { it.copy(phase = TermPhase.Open, hostFingerprint = t.hostFingerprint(), message = "") }
                     LogStore.app("INFO", "terminal abierta", "pc=$pc huella=${t.hostFingerprint()}")
                     main.post { focus() }

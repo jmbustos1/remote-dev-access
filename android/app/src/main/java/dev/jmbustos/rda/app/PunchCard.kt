@@ -42,7 +42,7 @@ fun PunchCard() {
             )
 
             if (st.phase == PunchPhase.Idle) {
-                Button(onClick = { PunchController.open() }) { Text("Iniciar") }
+                Button(shape = Sq, onClick = { PunchController.open() }) { Text("Iniciar") }
                 return@Column
             }
 
@@ -52,7 +52,7 @@ fun PunchCard() {
             if (st.candidates.isNotEmpty()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Tus candidatos", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { clipboard.setText(AnnotatedString(st.candidates)) }) { Text("Copiar línea") }
+                    TextButton(shape = Sq, onClick = { clipboard.setText(AnnotatedString(st.candidates)) }) { Text("Copiar línea") }
                 }
                 Text(st.candidatesDetail, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
@@ -65,8 +65,8 @@ fun PunchCard() {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { clipboard.getText()?.let { peer = it.text.trim() } }) { Text("Pegar") }
-                    Button(enabled = peer.isNotBlank(), onClick = { PunchController.connect(peer) }) {
+                    TextButton(shape = Sq, onClick = { clipboard.getText()?.let { peer = it.text.trim() } }) { Text("Pegar") }
+                    Button(shape = Sq, enabled = peer.isNotBlank(), onClick = { PunchController.connect(peer) }) {
                         Text(if (st.phase == PunchPhase.Failed) "Reintentar" else "Conectar")
                     }
                 }
@@ -88,14 +88,14 @@ fun PunchCard() {
                         singleLine = true,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(
+                    TextButton(shape = Sq, 
                         enabled = msg.isNotBlank() && st.phase == PunchPhase.Connected,
                         onClick = { PunchController.send(msg); msg = "" },
                     ) { Text("Enviar") }
                 }
             }
 
-            OutlinedButton(onClick = { PunchController.close(); peer = ""; msg = "" }) { Text("Cerrar sesión") }
+            OutlinedButton(shape = Sq, onClick = { PunchController.close(); peer = ""; msg = "" }) { Text("Cerrar sesión") }
         }
     }
 }

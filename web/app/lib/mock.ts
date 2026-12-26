@@ -28,6 +28,8 @@ type Store = {
   authed: boolean;
   devices: Device[];
   pending: Record<string, Pending>;
+  tickets: Record<string, { createdAt: number; ttl: number; scanned: boolean }>;
+  qr: { auto: boolean; ttl: number; n: number };
   local: LocalStatus;
   enroll: { state: LocalEnrollState; startedAt: number; forever: boolean; name: string };
 };
@@ -56,7 +58,7 @@ function init(): Store {
       return v ?? sessionStorage.getItem(`ns-mock-${k}`);
     } catch { return v; }
   };
-  const auth = pick("auth"), devices = pick("devices"), desktop = pick("desktop") ?? "on";
+  const auth = pick("auth"), devices = pick("devices"), desktop = pick("desktop") ?? "on", qr = pick("qr");
   const enrolled = !["new", "pending", "approved", "denied", "expired"].includes(desktop);
   const off = desktop === "off";
 
@@ -65,6 +67,9 @@ function init(): Store {
     fail: q.has("fail"),
     authed: auth !== "out",
     devices: devices === "empty" ? [] : seedDevices(),
+    tickets: {},
+    // ?qr=wait: nadie escanea; ?qr=fast: nadie escanea y el QR rota cada 15 s.
+    qr: { auto: qr !== "wait" && qr !== "fast", ttl: qr === "fast" ? 15 : 60, n: 0 },
     pending: {
       "K7M-42Q": { name: "studio-laptop", kind: "pc", fingerprint: fp("sLp5"), expires_in: 0, expiresAt: Date.now() + 9 * MIN + 30_000, state: "pending" },
       "P4X-9TD": { name: "pixel-9", kind: "phone", fingerprint: fp("pX9d"), expires_in: 0, expiresAt: Date.now() + 4 * MIN, state: "pending" },
@@ -163,6 +168,30 @@ function handle(s: Store, method: string, path: string, query: URLSearchParams, 
       needSession(s);
       findPending(s, str(b, "code")).state = "denied";
       return { ok: true };
+    }
+
+    /* ── Teléfono por QR ── */
+    case "POST /api/enroll/ticket": {
+      needSession(s);
+      const ticket = `mockticket${++s.qr.n}x${Math.random().toString(36).slice(2, 10)}`;
+      s.tickets[ticket] = { createdAt: Date.now(), ttl: s.qr.ttl, scanned: false };
+      return { ticket, url: `/phone/?ticket=${ticket}&mock=1`, expires_in: s.qr.ttl };
+    }
+    case "GET /api/enroll/ticket": {
+      needSession(s);
+      const tk = s.tickets[query.get("ticket") ?? ""];
+      if (!tk) throw bad(404, "ticket desconocido");
+      const age = Date.now() - tk.createdAt;
+      // El primer QR lo "escanea" solo un teléfono a los 6 s; los siguientes quedan esperando.
+      if (!tk.scanned && s.qr.auto && age > 6000 && age < tk.ttl * 1000) {
+        tk.scanned = true; s.qr.auto = false;
+        s.pending["P4X-9TD"] = { name: "pixel-9", kind: "phone", fingerprint: fp("pX9d"), expires_in: 0, expiresAt: Date.now() + 10 * MIN, state: "pending" };
+      }
+      if (tk.scanned) {
+        const p = s.pending["P4X-9TD"];
+        return { state: "scanned", name: p.name, kind: p.kind, code: "P4X-9TD", fingerprint: p.fingerprint, expires_in: Math.max(0, Math.round((p.expiresAt - Date.now()) / 1000)) };
+      }
+      return { state: age >= tk.ttl * 1000 ? "expired" : "waiting" };
     }
 
     /* ── Equipos ── */

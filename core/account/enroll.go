@@ -64,7 +64,10 @@ func fingerprint(pubKey string) string {
 
 // EnrollStart registra el pedido de un equipo nuevo. No requiere sesión: todavía no
 // pertenece a nadie, y lo único que entrega son códigos que vencen.
-func (s *Service) EnrollStart(ctx context.Context, name, kind, pubKey, ip string) (EnrollCodes, error) {
+//
+// ticket (opcional) es el del QR del panel: asocia el pedido a ese panel, que lo
+// muestra para confirmarlo sin que nadie escriba el código.
+func (s *Service) EnrollStart(ctx context.Context, name, kind, pubKey, ip, ticket string) (EnrollCodes, error) {
 	name = CleanDeviceName(name)
 	if !nameRe.MatchString(name) {
 		return EnrollCodes{}, fmt.Errorf("%w: el nombre del equipo solo puede tener letras, números y guiones", ErrInvalid)
@@ -88,10 +91,78 @@ func (s *Service) EnrollStart(ctx context.Context, name, kind, pubKey, ip string
 		Interval:   PollEvery,
 	}
 	codes.VerifyURLComplete = codes.VerifyURL + "?code=" + codes.UserCode
-	return codes, s.Store.PutEnrollment(ctx, Enrollment{
+	owner := ""
+	if ticket != "" {
+		// De un solo uso: el segundo que lo escanee no entra.
+		if owner, err = s.takeToken(ctx, tokTicket, ticket); err != nil {
+			return EnrollCodes{}, fmt.Errorf("%w: ese QR ya venció o ya se usó: espera a que cambie y escanéalo de nuevo", ErrInvalid)
+		}
+	}
+	exp := time.Now().Add(EnrollTTL).Unix()
+	if err := s.Store.PutEnrollment(ctx, Enrollment{
 		CodeHash: hashOf(codes.DeviceCode), UserCode: codes.UserCode, Name: name, Kind: kind,
-		PubKey: pubKey, State: StatePending, Expires: time.Now().Add(EnrollTTL).Unix(),
-	})
+		PubKey: pubKey, State: StatePending, Expires: exp,
+	}); err != nil {
+		return EnrollCodes{}, err
+	}
+	if owner != "" {
+		if err := s.Store.PutToken(ctx, tokScanned, hashOf(ticket), owner+"|"+codes.UserCode, exp); err != nil {
+			return EnrollCodes{}, err
+		}
+	}
+	return codes, nil
+}
+
+// Ticket es lo que el panel pone en el QR.
+type Ticket struct {
+	Ticket    string `json:"ticket"`
+	URL       string `json:"url"`
+	ExpiresIn int    `json:"expires_in"`
+}
+
+// TicketStatus es lo que ve el panel mientras muestra el QR.
+type TicketStatus struct {
+	State       string `json:"state"` // waiting, scanned, expired
+	Name        string `json:"name,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	ExpiresIn   int    `json:"expires_in,omitempty"`
+}
+
+// NewTicket crea el ticket de un QR para la cuenta.
+func (s *Service) NewTicket(ctx context.Context, account string) (Ticket, error) {
+	if err := s.limit(ctx, "ticket:"+account, 240, time.Hour); err != nil { // el panel pide uno por minuto
+		return Ticket{}, err
+	}
+	t := randomHex(16)
+	// Unos segundos de gracia: el QR se escanea al final de su minuto y el teléfono
+	// todavía tiene que abrir la app.
+	if err := s.Store.PutToken(ctx, tokTicket, hashOf(t), account, time.Now().Add(TicketTTL+20*time.Second).Unix()); err != nil {
+		return Ticket{}, err
+	}
+	return Ticket{Ticket: t, URL: s.BaseURL + "/phone/?ticket=" + t, ExpiresIn: int(TicketTTL.Seconds())}, nil
+}
+
+// TicketState dice si alguien ya usó el QR y, si es así, qué equipo pide entrar.
+func (s *Service) TicketState(ctx context.Context, account, ticket string) (TicketStatus, error) {
+	h := hashOf(ticket)
+	if v, err := s.Store.Token(ctx, tokScanned, h); err == nil {
+		owner, code, _ := strings.Cut(v, "|")
+		if owner != account {
+			return TicketStatus{State: StateExpired}, nil
+		}
+		e, err := s.Store.EnrollmentByUserCode(ctx, code)
+		if err != nil || e.State != StatePending || time.Now().Unix() > e.Expires {
+			return TicketStatus{State: StateExpired}, nil
+		}
+		return TicketStatus{State: "scanned", Name: e.Name, Kind: e.Kind, Code: e.UserCode,
+			Fingerprint: fingerprint(e.PubKey), ExpiresIn: int(e.Expires - time.Now().Unix())}, nil
+	}
+	if owner, err := s.Store.Token(ctx, tokTicket, h); err == nil && owner == account {
+		return TicketStatus{State: "waiting"}, nil
+	}
+	return TicketStatus{State: StateExpired}, nil
 }
 
 // EnrollPoll responde al equipo que espera.

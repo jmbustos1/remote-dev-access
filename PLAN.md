@@ -275,9 +275,10 @@ Piezas:
 > **Estado (2026-12-25):** hechos y probados en local 8a, 8c, 8d (parte 1) y 8f (1 y 3, con la ventana
 > en el navegador en vez de Wails): `core/account`, `core/device`, `core/agentd`, `desktop/`, `web/app/`,
 > comandos `rda login/approve/account/revoke/logout/serve-local`. Contrato en `docs/api-cuentas.md`, uso
-> en `docs/operar.md` §10. **Falta:** desplegar en AWS (Terraform en `web/app/deploy/`), que la APK
-> inicie sesión (hasta entonces el celular solo ve equipos heredados), acceso de producción de SES,
-> empaquetar la app de escritorio (Wails) y 8e.
+> en `docs/operar.md` §10. Desplegado en AWS (app.netspider.aetern.dev). La APK ya se inscribe en una
+> cuenta (código + navegador, o QR rotativo del panel) y tiene el diseño nuevo. **Falta:** acceso de
+> producción de SES, empaquetar la app de escritorio (Wails), abrir la app directo desde el QR
+> (App Links; hoy pasa por una página con un botón) y 8e.
 
 **8a. Inscripción sin copiar nada** (decidido el 2026-12-25; animación en `docs/animaciones/inscripcion.html`):
 - **Ningún secreto viaja.** Cada equipo crea su par de llaves y la privada no sale de él. Desaparece el

@@ -18,6 +18,14 @@ usuario ni en el de rda (`tmux -L rda`).
    configura la app buscando botones por su texto, genera y autoriza la llave, conecta
    y abre la terminal. Imprime `tmux ve la terminal de CxF` y deja una captura en
    `/tmp/rda-emu/shot.png`. Si falta espacio: `MAKE_SPACE=1 scripts/emu-test.sh up`.
+   - `scripts/emu-test.sh up-cuenta` hace lo mismo **con una cuenta** (fase 8): levanta
+     `rda serve-local`, crea una cuenta de prueba, inscribe `pc-test` y el teléfono y los aprueba
+     por la API. Prueba inscripción, señalización con llave y terminal con certificado. Requiere
+     `make web` (usa `web/app/out`). Correr los dos: `up` cubre la configuración con token que
+     tienen los teléfonos ya instalados.
+   - Probar el QR del panel sin cámara: con el teléfono fuera de la cuenta, pedir un ticket
+     (`POST /api/enroll/ticket` con la cookie de `/tmp/rda-emu/cookies`) y abrir
+     `adb -s emulator-5560 shell am start -a android.intent.action.VIEW -d "netspider://enroll?ticket=<ticket>"`.
 3. Mirar `/tmp/rda-emu/shot.png` con Read y verificar lo que cambió.
 4. `scripts/emu-test.sh down` al terminar (siempre).
 
@@ -64,6 +72,16 @@ Pasó una vez (2026-11-10) que la app quedó "Señalización: sin configurar" au
 generó; la repetición pasó completa. Probablemente el texto se escribió antes de que el campo
 tuviera foco. Si se repite: `shot` después de cada `tap_text` de Ajustes para ver cuál campo
 quedó vacío.
+
+## Si lo que se "ve" no calza con lo que pasa
+
+`ui` lee un volcado de uiautomator. Una captura negra con `shot` significa pantalla apagada: los
+toques no llegan. (El script ya despierta la pantalla al arrancar, borra el volcado anterior y
+`down` espera el apagado real; antes de eso, un volcado viejo hizo perder media hora.) Ante la
+duda, `shot` y mirar la imagen.
+
+Al escribir en Ajustes, cerrar el teclado entre campos (`KEYCODE_BACK`): abierto tapa el campo
+siguiente y el toque cae en una tecla.
 
 ## Reglas
 

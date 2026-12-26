@@ -309,3 +309,54 @@ func TestLoginRateLimit(t *testing.T) {
 		t.Fatalf("tras 10 fallos → %d, quería 429", status)
 	}
 }
+
+// Teléfono por QR: el panel muestra un ticket, el teléfono lo usa sin sesión y el
+// panel ve el pedido para confirmarlo. El ticket sirve una vez y solo a su cuenta.
+func TestEnrollByTicket(t *testing.T) {
+	e := newEnv(t)
+	owner, intruso := e.browser(), e.browser()
+	e.signup(owner, "ana@example.com")
+	e.signup(intruso, "eve@example.com")
+	_, pub := newKey(t)
+	_, pub2 := newKey(t)
+	phone := &http.Client{}
+
+	if status, _ := e.call(phone, "POST", "/api/enroll/ticket", nil, nil); status != 401 {
+		t.Fatalf("ticket sin sesión → %d", status)
+	}
+	tk := e.ok(owner, "POST", "/api/enroll/ticket", nil)
+	ticket := tk["ticket"].(string)
+	if !strings.HasSuffix(tk["url"].(string), "/phone/?ticket="+ticket) {
+		t.Fatalf("url del QR = %v", tk["url"])
+	}
+	if st := e.ok(owner, "GET", "/api/enroll/ticket?ticket="+ticket, nil); st["state"] != "waiting" {
+		t.Fatalf("antes de escanear = %v", st)
+	}
+	// Otra cuenta no puede mirar ese ticket.
+	if st := e.ok(intruso, "GET", "/api/enroll/ticket?ticket="+ticket, nil); st["state"] != StateExpired {
+		t.Fatalf("otra cuenta ve el ticket: %v", st)
+	}
+
+	codes := e.ok(phone, "POST", "/api/enroll/start", map[string]string{"name": "Redmi", "kind": "phone", "pubkey": pub, "ticket": ticket})
+	st := e.ok(owner, "GET", "/api/enroll/ticket?ticket="+ticket, nil)
+	if st["state"] != "scanned" || st["name"] != "redmi" || st["code"] != codes["user_code"] {
+		t.Fatalf("tras escanear = %v", st)
+	}
+	// Un segundo teléfono con el mismo QR no entra.
+	if status, _ := e.call(phone, "POST", "/api/enroll/start", map[string]string{"name": "otro", "kind": "phone", "pubkey": pub2, "ticket": ticket}, nil); status != 400 {
+		t.Fatalf("ticket reutilizado → %d", status)
+	}
+	// Un ticket inventado tampoco.
+	if status, _ := e.call(phone, "POST", "/api/enroll/start", map[string]string{"name": "otro", "kind": "phone", "pubkey": pub2, "ticket": "abc"}, nil); status != 400 {
+		t.Fatalf("ticket inventado → %d", status)
+	}
+
+	e.ok(owner, "POST", "/api/enroll/approve", map[string]string{"code": st["code"].(string)})
+	if res := e.ok(phone, "POST", "/api/enroll/poll", map[string]string{"device_code": codes["device_code"].(string)}); res["state"] != StateApproved || res["device"] != "redmi" {
+		t.Fatalf("poll = %v", res)
+	}
+	// Ya resuelto: el panel deja de mostrarlo.
+	if st := e.ok(owner, "GET", "/api/enroll/ticket?ticket="+ticket, nil); st["state"] != StateExpired {
+		t.Fatalf("tras aprobar = %v", st)
+	}
+}

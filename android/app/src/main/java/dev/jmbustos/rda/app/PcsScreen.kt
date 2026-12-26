@@ -29,21 +29,28 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun PcsScreen(modifier: Modifier = Modifier) {
     val st by ConnectController.state.collectAsState()
+    val acct by AccountController.state.collectAsState()
     var msg by rememberSaveable { mutableStateOf("") }
 
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Sin cuenta y sin configuración heredada: lo primero es agregar el teléfono.
+        // (También mientras se espera la aprobación de un pedido hecho con el QR.)
+        if (!st.configured || acct.phase == EnrollPhase.Pending || acct.phase == EnrollPhase.Starting) {
+            if (acct.account == null) {
+                EnrollCard()
+                return@Column
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatusDot(st.signal == "connected")
             Text("Señalización: ${signalText(st)}", modifier = Modifier.weight(1f),
-                color = if (st.signal == "connected") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            if (st.configured) TextButton(onClick = { ConnectController.refresh() }) { Text("Actualizar") }
+                color = if (st.signal == "connected") Ns.Ok else MaterialTheme.colorScheme.onSurface)
+            if (st.configured) TextButton(shape = Sq, onClick = { ConnectController.refresh() }) { Text("Actualizar") }
         }
-        if (!st.configured) {
-            Text("Configura la URL, el nombre y el token en Ajustes.")
-            return@Column
-        }
+        acct.account?.let { Text("${it.device} · ${it.email}", color = Ns.Muted, style = MaterialTheme.typography.bodySmall) }
 
         if (st.phase != SessionPhase.None) {
             Card(Modifier.fillMaxWidth()) {
@@ -57,12 +64,12 @@ fun PcsScreen(modifier: Modifier = Modifier) {
                             SessionPhase.None -> ""
                         },
                         fontWeight = FontWeight.Bold,
-                        color = if (st.phase == SessionPhase.Lost) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        color = if (st.phase == SessionPhase.Lost) MaterialTheme.colorScheme.error else Ns.Ok,
                     )
                     if (st.phase == SessionPhase.Connected || st.phase == SessionPhase.Lost) {
                         val term by TerminalController.state.collectAsState()
                         val live = term.pc == st.pc && (term.phase == TermPhase.Open || term.phase == TermPhase.Opening)
-                        Button(onClick = { TerminalController.show(st.pc) }, modifier = Modifier.fillMaxWidth()) {
+                        Button(shape = Sq, onClick = { TerminalController.show(st.pc) }, modifier = Modifier.fillMaxWidth()) {
                             Text(if (live) "Volver a la terminal" else "Abrir terminal (tmux)")
                         }
                     }
@@ -77,17 +84,18 @@ fun PcsScreen(modifier: Modifier = Modifier) {
                                 label = { Text("Mensaje (el agente responde con eco)") },
                                 singleLine = true, modifier = Modifier.weight(1f),
                             )
-                            TextButton(enabled = msg.isNotBlank() && st.phase == SessionPhase.Connected,
+                            TextButton(shape = Sq, enabled = msg.isNotBlank() && st.phase == SessionPhase.Connected,
                                 onClick = { ConnectController.send(msg); msg = "" }) { Text("Enviar") }
                         }
                     }
-                    OutlinedButton(onClick = { ConnectController.disconnect() }) { Text("Desconectar") }
+                    OutlinedButton(shape = Sq, onClick = { ConnectController.disconnect() }) { Text("Desconectar") }
                 }
             }
         }
 
         st.error?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error) }
 
+        Kicker("Equipos")
         Text("PCs", style = MaterialTheme.typography.titleMedium)
         val pcs = st.devices.filter { it.kind == "pc" }
         if (pcs.isEmpty()) Text("No hay PCs registrados (o aún no llega la lista).")
@@ -95,11 +103,13 @@ fun PcsScreen(modifier: Modifier = Modifier) {
             Card(Modifier.fillMaxWidth()) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(d.name, style = MaterialTheme.typography.titleMedium)
-                        Text(if (d.online) "en línea" else "desconectado",
-                            color = if (d.online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+                        Text(d.name, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusDot(d.online)
+                            Text(if (d.online) "en línea" else "desconectado", color = if (d.online) Ns.Ok else Ns.Muted)
+                        }
                     }
-                    Button(
+                    Button(shape = Sq, 
                         enabled = d.online && st.signal == "connected" && st.phase != SessionPhase.Connecting,
                         onClick = { ConnectController.connect(d.name) },
                     ) { Text(if (st.pc == d.name && st.phase != SessionPhase.None) "Reconectar" else "Conectar") }

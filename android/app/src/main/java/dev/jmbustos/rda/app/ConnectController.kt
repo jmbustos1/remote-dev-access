@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
-data class RemoteDevice(val name: String, val kind: String, val online: Boolean)
+data class RemoteDevice(val name: String, val kind: String, val online: Boolean, val key: String = "")
 
 enum class SessionPhase { None, Connecting, Connected, Lost }
 
@@ -50,6 +50,18 @@ object ConnectController : SignalListener, PunchListener {
         appContext = context.applicationContext
         client?.close()
         client = null
+        // Primero la cuenta (sin token, con la llave del teléfono); si no hay, lo heredado.
+        val store = SettingsStore(appContext)
+        val acct = store.loadAccount()
+        val key = store.loadSshKey()
+        if (acct != null && key != null) {
+            _state.update { it.copy(configured = true, signal = "connecting", error = null, devices = emptyList()) }
+            LogStore.app("INFO", "conectando a la señalización", "cuenta=${acct.email} nombre=${acct.device}")
+            runCatching { Mobile.startSignalAccount(acct.signalingUrl, acct.account, acct.device, key, this) }
+                .onSuccess { client = it }
+                .onFailure { e -> _state.update { it.copy(signal = "disconnected: ${e.message}") } }
+            return
+        }
         if (s.signalingUrl.isBlank() || s.deviceName.isBlank() || s.deviceToken.isBlank()) {
             _state.update { it.copy(configured = false, signal = "sin configurar", devices = emptyList()) }
             return
@@ -114,7 +126,7 @@ object ConnectController : SignalListener, PunchListener {
         val arr = JSONArray(devicesJSON)
         val devs = (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            RemoteDevice(o.getString("name"), o.getString("kind"), o.getBoolean("online"))
+            RemoteDevice(o.getString("name"), o.getString("kind"), o.getBoolean("online"), o.optString("key"))
         }
         _state.update { it.copy(devices = devs) }
     }

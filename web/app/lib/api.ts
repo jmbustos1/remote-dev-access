@@ -17,6 +17,11 @@ export type Device = {
 
 export type EnrollLookup = { name: string; kind: Kind; fingerprint: string; expires_in: number };
 
+// Teléfono por QR
+export type EnrollTicket = { ticket: string; url: string; expires_in: number };
+export type TicketScan = { name: string; kind: Kind; code: string; fingerprint: string; expires_in: number };
+export type TicketStatus = { state: "waiting" | "expired" } | ({ state: "scanned" } & TicketScan);
+
 export type Signaling = "off" | "connecting" | "connected";
 export type Session = { from: string; since: string; path: "direct" | "relay"; rtt_ms: number };
 export type Peer = { name: string; kind: Kind; online: boolean };
@@ -115,6 +120,8 @@ export const api = {
   enrollLookup: (code: string) => get<EnrollLookup>(`/api/enroll/lookup?code=${encodeURIComponent(code)}`),
   enrollApprove: (code: string) => post<{ device: Device }>("/api/enroll/approve", { code }),
   enrollDeny: (code: string) => post<{ ok: true }>("/api/enroll/deny", { code }),
+  enrollTicket: () => post<EnrollTicket>("/api/enroll/ticket"),
+  enrollTicketStatus: (ticket: string) => get<TicketStatus>(`/api/enroll/ticket?ticket=${encodeURIComponent(ticket)}`),
 
   // Equipos
   devices: () => get<{ devices: Device[] | null }>("/api/devices"),

@@ -65,7 +65,7 @@ fun LogsScreen(modifier: Modifier = Modifier) {
             Spacer(Modifier.padding(4.dp))
             Switch(checked = showDebug, onCheckedChange = { showDebug = it })
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = {
+            TextButton(shape = Sq, onClick = {
                 val send = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_SUBJECT, "RDA logs ${BuildConfig.VERSION_NAME}")
@@ -73,7 +73,7 @@ fun LogsScreen(modifier: Modifier = Modifier) {
                 }
                 context.startActivity(Intent.createChooser(send, "Compartir logs"))
             }) { Text("Compartir") }
-            TextButton(onClick = { LogStore.clear() }) { Text("Limpiar") }
+            TextButton(shape = Sq, onClick = { LogStore.clear() }) { Text("Limpiar") }
         }
         Row(
             Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),

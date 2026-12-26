@@ -201,7 +201,7 @@ Las dos puntas necesitan una versión con relay (agente y cliente). Un agente an
 Código hecho y probado en local; **todavía no está desplegado en AWS** (ver PLAN.md, fase 8).
 Convive con lo heredado: un equipo con `agent.env` y token sigue funcionando igual, pero los
 equipos de una cuenta y los heredados no se ven entre sí. La APK aún es heredada: **no migrar
-los PCs que usas desde el celular** hasta que la app sepa iniciar sesión.
+los PCs que usas desde el celular** hasta instalar una APK que sepa de cuentas (desde la del 2026-12-25).
 
 | Quiero… | Comando |
 |---|---|
@@ -213,6 +213,7 @@ los PCs que usas desde el celular** hasta que la app sepa iniciar sesión.
 | Quitar este equipo de la cuenta | `rda logout` |
 | Recibir conexiones | `rda-agent` (sin variables: usa la cuenta; si no hay, `~/.config/rda/agent.env`) |
 | App de escritorio (interruptor + estado) | `make app && bin/netspider` |
+| Agregar el teléfono | En la app, pestaña PCs → "Agregar este teléfono" (se aprueba en el navegador). O en el panel: "Add device" → teléfono, y escanear el QR con la cámara |
 | Terminal en otro equipo de la cuenta | `rda ssh <equipo>` (funciona aunque el agente de este PC esté corriendo) |
 
 - En el servidor local los correos (verificación, recuperar contraseña) se imprimen en su terminal.

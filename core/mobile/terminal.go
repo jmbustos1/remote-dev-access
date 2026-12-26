@@ -2,6 +2,7 @@ package mobile
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -82,6 +83,21 @@ func (p *PunchSession) tunnelConn(ctx context.Context) (*tunnel.Conn, error) {
 // HostKey() devuelve la que presentó el PC para guardarla. command vacío =
 // tmux (la sesión que configure el agente).
 func (p *PunchSession) OpenTerminal(privPEM, knownHostKey string, cols, rows int, command string, l TerminalListener) (*Terminal, error) {
+	return p.openTerminal(privPEM, "", knownHostKey, cols, rows, command, l)
+}
+
+// OpenTerminalAccount es OpenTerminal para un teléfono inscrito en una cuenta: se
+// presenta con el certificado que firmó la cuenta (cert) y exige que el PC tenga la
+// llave que la cuenta informa (hostKey, de la lista de equipos). Nada de confiar a
+// ciegas la primera vez.
+func (p *PunchSession) OpenTerminalAccount(privPEM, cert, hostKey string, cols, rows int, command string, l TerminalListener) (*Terminal, error) {
+	if cert == "" || hostKey == "" {
+		return nil, errors.New("falta el certificado de este teléfono o la llave del PC: actualiza la lista de equipos")
+	}
+	return p.openTerminal(privPEM, cert, hostKey, cols, rows, command, l)
+}
+
+func (p *PunchSession) openTerminal(privPEM, cert, knownHostKey string, cols, rows int, command string, l TerminalListener) (*Terminal, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	tc, err := p.tunnelConn(ctx)
@@ -94,6 +110,7 @@ func (p *PunchSession) OpenTerminal(privPEM, knownHostKey string, cols, rows int
 	}
 	t, err := sshclient.Open(st, sshclient.Options{
 		PrivateKeyPEM: privPEM,
+		Cert:          cert,
 		KnownHostKey:  knownHostKey,
 		Cols:          cols,
 		Rows:          rows,

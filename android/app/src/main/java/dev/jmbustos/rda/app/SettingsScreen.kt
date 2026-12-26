@@ -18,6 +18,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,7 +49,12 @@ fun SettingsScreen(store: SettingsStore, modifier: Modifier = Modifier) {
         modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Señalización", style = MaterialTheme.typography.titleLarge)
+        AccountSection(store)
+
+        Kicker("Heredado")
+        Text("Señalización con token", style = MaterialTheme.typography.titleLarge)
+        Text("Solo para equipos registrados a mano, sin cuenta. Si este teléfono está en una cuenta, esto no se usa.",
+            style = MaterialTheme.typography.bodySmall, color = Ns.Muted)
         OutlinedTextField(
             value = url,
             onValueChange = { url = it; saved = false },
@@ -75,7 +81,7 @@ fun SettingsScreen(store: SettingsStore, modifier: Modifier = Modifier) {
             singleLine = true,
             visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
-                TextButton(onClick = { showToken = !showToken }) { Text(if (showToken) "Ocultar" else "Ver") }
+                TextButton(shape = Sq, onClick = { showToken = !showToken }) { Text(if (showToken) "Ocultar" else "Ver") }
             },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth(),
@@ -84,7 +90,7 @@ fun SettingsScreen(store: SettingsStore, modifier: Modifier = Modifier) {
             "El token se guarda cifrado con una llave del Android Keystore. La APK no trae ningún secreto.",
             style = MaterialTheme.typography.bodySmall,
         )
-        Button(
+        Button(shape = Sq, 
             enabled = !urlError,
             onClick = {
                 val s = AppSettings(url.trim(), name.trim(), token.trim())
@@ -97,6 +103,41 @@ fun SettingsScreen(store: SettingsStore, modifier: Modifier = Modifier) {
         ) { Text(if (saved) "Guardado ✓" else "Guardar") }
 
         SshKeySection(store, name.trim())
+    }
+}
+
+/** La cuenta de este teléfono: quién es, cómo quitarlo, y a qué servidor le habla. */
+@Composable
+private fun AccountSection(store: SettingsStore) {
+    val st by AccountController.state.collectAsState()
+    var api by remember { mutableStateOf(store.apiBase()) }
+    var confirm by remember { mutableStateOf(false) }
+
+    Kicker("Cuenta")
+    val a = st.account
+    if (a != null) {
+        Text(a.email, style = MaterialTheme.typography.titleLarge)
+        Text("Este teléfono: ${a.device}", fontFamily = FontFamily.Monospace)
+        if (!confirm) {
+            OutlinedButton(shape = Sq, onClick = { confirm = true }) { Text("Quitar este teléfono de la cuenta") }
+        } else {
+            Text("Dejará de ver tus equipos hasta que lo agregues de nuevo.", color = Ns.Muted)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(shape = Sq, onClick = { AccountController.leave(); confirm = false }) { Text("Sí, quitarlo") }
+                OutlinedButton(shape = Sq, onClick = { confirm = false }) { Text("Cancelar") }
+            }
+        }
+    } else {
+        Text("Sin cuenta", style = MaterialTheme.typography.titleLarge)
+        Text("Agrega este teléfono desde la pestaña PCs.", color = Ns.Muted)
+        OutlinedTextField(
+            value = api, onValueChange = { api = it; store.saveApiBase(it) },
+            label = { Text("Servidor de la cuenta") }, singleLine = true,
+            supportingText = { Text("Cámbialo solo para probar contra otro servidor.") },
+            trailingIcon = { if (api.isNotEmpty()) TextButton(shape = Sq, onClick = { api = ""; store.saveApiBase("") }) { Text("Borrar") } },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -116,7 +157,7 @@ private fun SshKeySection(store: SettingsStore, deviceName: String) {
     val p = pub
     if (p == null) {
         Text("Este celular aún no tiene llave. Genérala y luego autorízala en cada PC.", style = MaterialTheme.typography.bodyMedium)
-        Button(onClick = {
+        Button(shape = Sq, onClick = {
             val k = Mobile.generateSSHKey("rda@" + deviceName.ifBlank { "celular" })
             store.saveSshKey(k.privatePEM)
             pub = k.publicKey
@@ -129,11 +170,11 @@ private fun SshKeySection(store: SettingsStore, deviceName: String) {
     Text("Para autorizar este celular, corre en cada PC:", style = MaterialTheme.typography.bodyMedium)
     Text(cmd, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = {
+        OutlinedButton(shape = Sq, onClick = {
             val cm = context.getSystemService(ClipboardManager::class.java)
             cm.setPrimaryClip(ClipData.newPlainText("rda-agent -authorize", cmd))
         }) { Text("Copiar comando") }
-        OutlinedButton(onClick = {
+        OutlinedButton(shape = Sq, onClick = {
             val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, cmd)
             context.startActivity(Intent.createChooser(send, "Enviar comando al PC"))
         }) { Text("Compartir") }
@@ -155,7 +196,7 @@ private fun SshKeySection(store: SettingsStore, deviceName: String) {
                     Text(pc)
                     Text(Mobile.fingerprint(key), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                 }
-                TextButton(onClick = { store.forgetHostKey(pc); hosts = store.knownHosts() }) { Text("Olvidar") }
+                TextButton(shape = Sq, onClick = { store.forgetHostKey(pc); hosts = store.knownHosts() }) { Text("Olvidar") }
             }
         }
     }

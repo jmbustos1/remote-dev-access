@@ -59,7 +59,7 @@ fun NatLabCard() {
                 style = MaterialTheme.typography.bodyMedium,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Button(
+                Button(shape = Sq, 
                     enabled = !running,
                     onClick = {
                         running = true
@@ -88,11 +88,11 @@ fun NatLabCard() {
             error?.let { Text("Error: $it", color = MaterialTheme.colorScheme.error) }
             report?.let { r ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
+                    OutlinedButton(shape = Sq, onClick = {
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         cm.setPrimaryClip(ClipData.newPlainText("experimento NAT", r.anon))
                     }) { Text("Copiar") }
-                    OutlinedButton(onClick = {
+                    OutlinedButton(shape = Sq, onClick = {
                         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, r.anon)
                         context.startActivity(Intent.createChooser(send, "Compartir experimento NAT"))
                     }) { Text("Compartir") }
