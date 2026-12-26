@@ -77,6 +77,9 @@ func (r *fargateRelay) Endpoint(ctx context.Context) (string, error) {
 		return "", err
 	}
 	res, err := r.ecs.RunTask(ctx, &ecs.RunTaskInput{
+		// Las etiquetas de la definición pasan a la tarea: sin esto, el gasto del relay no
+		// lleva la etiqueta que mira la alerta de presupuesto.
+		PropagateTags:  ecstypes.PropagateTagsTaskDefinition,
 		Cluster:        aws.String(r.cluster),
 		TaskDefinition: aws.String(r.taskDef),
 		LaunchType:     ecstypes.LaunchTypeFargate,

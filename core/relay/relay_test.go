@@ -117,3 +117,33 @@ func TestSweepForgetsIdleSessions(t *testing.T) {
 		t.Errorf("quedan %d sesiones", n)
 	}
 }
+
+// Una dirección pertenece a una sola sesión: si un cliente reusa su IP:puerto en una
+// sesión nueva, limpiar la vieja no puede dejar muda a la nueva.
+func TestAddressReusedByNewSessionSurvivesOldCleanup(t *testing.T) {
+	srv, addr := start(t, 150*time.Millisecond)
+	exp := time.Now().Add(time.Minute).Unix()
+	bind := func(c *net.UDPConn, id, side string) {
+		c.WriteToUDPAddrPort(BindPacket(id, side, exp, Token(secret, id, exp)), addr)
+		recv(c)
+	}
+	a, b, c := client(t), client(t), client(t)
+	bind(a, "s1", SideDialer)
+	bind(b, "s1", SideListener)
+	time.Sleep(100 * time.Millisecond)
+	bind(a, "s2", SideDialer) // el mismo socket, sesión nueva
+	bind(c, "s2", SideListener)
+	time.Sleep(100 * time.Millisecond) // s1 ya está ociosa; s2 no
+	srv.Sweep()
+	if n, _, _, _ := srv.Stats(); n != 1 {
+		t.Fatalf("debía quedar solo s2: %d sesiones", n)
+	}
+	a.WriteToUDPAddrPort([]byte("hola"), addr)
+	if got := recv(c); got != "hola" {
+		t.Fatalf("la sesión nueva quedó muda tras limpiar la vieja: %q", got)
+	}
+	c.WriteToUDPAddrPort([]byte("chao"), addr)
+	if got := recv(a); got != "chao" {
+		t.Fatalf("la vuelta no llegó: %q", got)
+	}
+}

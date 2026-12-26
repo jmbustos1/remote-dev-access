@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -179,6 +180,26 @@ func Listen(cfg ListenerConfig) *Listener {
 	}
 	l.client = signaling.Start(sc)
 	return l
+}
+
+// CloseFrom cierra las sesiones abiertas con un equipo (su agente y sus conexiones de
+// cliente, "nombre~xxxxxx"). Se usa cuando la cuenta avisa que ese equipo fue revocado:
+// la sesión va directo entre los dos equipos y este es el lado que puede cortarla.
+func (l *Listener) CloseFrom(name string) int {
+	l.mu.Lock()
+	var gone []*punch.Session
+	for from, s := range l.sessions {
+		if from == name || strings.HasPrefix(from, name+"~") {
+			gone = append(gone, s)
+			delete(l.sessions, from)
+			delete(l.offers, from)
+		}
+	}
+	l.mu.Unlock()
+	for _, s := range gone {
+		s.Close()
+	}
+	return len(gone)
 }
 
 func (l *Listener) Close() {
@@ -352,12 +373,30 @@ type Dialer struct {
 	relays  map[string]chan signaling.RelayInfo // por sesión: respuestas de la acción "relay"
 	lists   []chan []signaling.DeviceStatus
 	errs    []chan string
+	active  map[string]*activeSession // por equipo: la sesión abierta hacia él
+}
+
+// activeSession: una sesión abierta hacia un equipo y la llave que ese equipo tenía la
+// primera vez que se lo vio en la lista (la identidad de un equipo es su llave).
+type activeSession struct {
+	s   *punch.Session
+	key string
 }
 
 // NewDialer arranca la señalización del lado cliente.
 func NewDialer(cfg DialerConfig) *Dialer {
-	d := &Dialer{cfg: cfg, answers: map[string]chan message{}, sweeps: map[string]func(punch.SweepInfo){}, relays: map[string]chan signaling.RelayInfo{}}
+	d := &Dialer{cfg: cfg, answers: map[string]chan message{}, sweeps: map[string]func(punch.SweepInfo){}, relays: map[string]chan signaling.RelayInfo{}, active: map[string]*activeSession{}}
 	sc := cfg.Signaling
+	userState := sc.OnState
+	sc.OnState = func(state string) {
+		if state == "connected" {
+			// Mientras la señalización estuvo caída pudo perderse un aviso de revocación.
+			go d.checkActive()
+		}
+		if userState != nil {
+			userState(state)
+		}
+	}
 	userMsg := sc.OnMessage
 	sc.OnMessage = func(in signaling.Incoming) {
 		d.route(in)
@@ -375,6 +414,21 @@ func (d *Dialer) route(in signaling.Incoming) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch in.Type {
+	case "revoked":
+		// La cuenta revocó un equipo: si hay una sesión abierta HACIA él, se suelta. Ya no
+		// es un equipo de la cuenta, y lo que se escriba ahí le seguiría llegando.
+		var n signaling.RevokedNotice
+		if json.Unmarshal(in.Data, &n) != nil {
+			return
+		}
+		if a := d.active[n.Name]; a != nil && n.Key != "" {
+			delete(d.active, n.Name)
+			logx.For(logx.StagePunch).Warn("el equipo fue quitado de la cuenta: sesión cerrada", "pc", n.Name)
+			go a.s.Close()
+		}
+		// El aviso nombra a un equipo, pero lo revocado es una llave (pudo estar con otro
+		// nombre): la lista de la cuenta dice qué sesiones siguen valiendo.
+		go d.checkActive()
 	case "devices":
 		for _, ch := range d.lists {
 			ch <- in.Devices
@@ -439,6 +493,65 @@ func (d *Dialer) Devices(ctx context.Context) ([]signaling.DeviceStatus, error) 
 // Connect abre una sesión de punching con pc usando la señalización y espera a
 // que haya ida y vuelta. onEvent (opcional) recibe todos los eventos de la sesión.
 func (d *Dialer) Connect(ctx context.Context, pc string, onEvent func(punch.Event)) (*punch.Session, error) {
+	s, err := d.connect(ctx, pc, onEvent)
+	if err != nil {
+		return nil, err
+	}
+	// Se recuerda mientras viva, para soltarla si la cuenta revoca ese equipo.
+	a := &activeSession{s: s}
+	d.mu.Lock()
+	d.active[pc] = a
+	d.mu.Unlock()
+	go func() {
+		<-s.Done()
+		d.mu.Lock()
+		if d.active[pc] == a {
+			delete(d.active, pc)
+		}
+		d.mu.Unlock()
+	}()
+	// Un aviso que llegó mientras esta sesión todavía se estaba armando no la encontró.
+	go d.checkActive()
+	return s, nil
+}
+
+// checkActive compara las sesiones abiertas con la lista de equipos de la cuenta y suelta
+// las que ya no corresponden: el equipo no está (revocado, quitado o renombrado) o su
+// llave cambió. Si la lista no se puede pedir, no hace nada: se reintenta al reconectar.
+func (d *Dialer) checkActive() {
+	d.mu.Lock()
+	n := len(d.active)
+	d.mu.Unlock()
+	if n == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	devs, err := d.Devices(ctx)
+	if err != nil {
+		return
+	}
+	keys := map[string]string{}
+	for _, dev := range devs {
+		keys[dev.Name] = dev.Key
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for pc, a := range d.active {
+		key, listed := keys[pc]
+		switch {
+		case listed && a.key == "":
+			a.key = key // primera vez que se lo ve: esta es su llave
+		case listed && key == a.key:
+		default:
+			delete(d.active, pc)
+			logx.For(logx.StagePunch).Warn("el equipo ya no está en la cuenta, o cambió de llave: sesión cerrada", "pc", pc)
+			go a.s.Close()
+		}
+	}
+}
+
+func (d *Dialer) connect(ctx context.Context, pc string, onEvent func(punch.Event)) (*punch.Session, error) {
 	if err := d.client.WaitConnected(ctx); err != nil {
 		return nil, err
 	}

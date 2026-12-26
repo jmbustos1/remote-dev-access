@@ -13,8 +13,8 @@ llave del equipo (`Authorization: RDA-Device …`).
 
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
-| `POST /api/auth/register` | `{email, name, password}` (contraseña ≥ 8) | `{message}`; envía un correo con enlace `/verify?token=…` |
-| `POST /api/auth/verify` | `{token}` | `{account}` y deja la sesión iniciada |
+| `POST /api/auth/register` | `{email, name, password}` (contraseña de 8 caracteres a 72 bytes) | `{message}`; envía un correo con enlace `/verify?token=…` |
+| `POST /api/auth/verify` | `{token, password}` | `{account}` + cookie. La contraseña es la del registro que generó ese enlace: sin ella (o con otra) responde 401 y no pasa nada. Así el enlace de un registro ajeno no le sirve a quien lo recibe, y abrir un enlace no inicia sesión por sí solo |
 | `POST /api/auth/login` | `{email, password}` | `{account}` + cookie. 403 si el correo no está verificado |
 | `POST /api/auth/logout` | — | `{ok: true}` |
 | `POST /api/auth/forgot-password` | `{email}` | `{message}` genérico siempre; si existe, envía enlace `/reset?token=…` (30 min) |
@@ -40,7 +40,7 @@ pidiendo entrar sin iniciar sesión ni escribir nada. El dueño confirma en el p
 
 | Método y ruta | Sesión | Cuerpo | Respuesta |
 |---|---|---|---|
-| `POST /api/enroll/ticket` | sí | — | `{ticket, url, expires_in}`: `url` es lo que va en el QR (`/phone/?ticket=…`); vale 60 s y una sola vez |
+| `POST /api/enroll/ticket` | sí | — | `{ticket, url, expires_in}`: `url` es lo que va en el QR (`/phone/?ticket=…`); vale 60 s (+2 de margen) y una sola vez |
 | `GET /api/enroll/ticket?ticket=…` | sí | — | `{state}`: `waiting` (nadie lo usó), `expired`, o `scanned` con `{name, kind, code, fingerprint, expires_in}` |
 | `POST /api/enroll/start` | no | `{name, kind, pubkey, ticket}` | igual que sin `ticket`; el pedido queda asociado al panel que mostró el QR |
 
@@ -62,8 +62,44 @@ pidiendo entrar sin iniciar sesión ni escribir nada. El dueño confirma en el p
 | Método y ruta | Cuerpo | Respuesta |
 |---|---|---|
 | `GET /api/devices` | — | `{devices: [{name, kind, online, revoked, fingerprint, created_at, last_seen}]}` |
-| `POST /api/devices/revoke` | `{name}` | `{ok: true}`: deja de poder conectarse |
-| `POST /api/devices/remove` | `{name}` | `{ok: true}`: lo borra de la cuenta |
+| `POST /api/devices/revoke` | `{name}` | `{ok: true}`: deja de poder conectarse y se cortan sus sesiones abiertas |
+| `POST /api/devices/remove` | `{name}` | `{ok: true}`: lo quita de la cuenta (mismo efecto, y deja de listarse). Si falla a medias, el equipo sigue listado como revocado y se puede repetir |
+| `GET /api/devices/revoked` | — | `{revoked: ["SHA256:…"]}`: huellas de las llaves que la cuenta ya no acepta; la consulta cada agente al conectarse |
+| `POST /api/devices/cert` | — | `{cert}`: certificado nuevo para el equipo que firma el pedido (solo con la firma de un equipo, no con la cookie) |
+
+- El certificado de un equipo vale 48 h; cada equipo lo renueva solo antes de usarlo. Uno revocado
+  o quitado no puede.
+- Las llaves revocadas se guardan por huella, aparte de los equipos, hasta que su último
+  certificado ya no pueda valer. Reusar el nombre de un equipo quitado no las afecta. Si el dueño
+  vuelve a aprobar esa misma llave, deja de estar revocada.
+- Cuando esa lista cambia, los agentes conectados reciben por la señalización
+  `{"type":"revoked","data":{"name","key"}}`. Con `key`: cierran las sesiones abiertas con esa
+  llave. Siempre: vuelven a pedir `GET /api/devices/revoked`, que es la lista que manda (también
+  la piden al conectarse y cada 10 minutos, por si se perdió un aviso).
+- Un pedido firmado por un equipo que la cuenta no tiene o ya revocó recibe **410** ("este
+  equipo ya no es parte de la cuenta"), distinto de un fallo pasajero (5xx) y de una firma
+  mala (401). Con un 410 el agente se cierra: no deja entrar a nadie y corta lo abierto, hasta
+  que una consulta posterior vuelva a salir bien.
+- Al revocar, el aviso `revoked` sale antes de cortar la conexión del equipo revocado, para
+  que también le llegue a él. Los clientes (`rda ssh`, el teléfono) además comparan sus
+  sesiones abiertas con la lista de equipos al conectar la señalización, tras cada aviso y al
+  abrir una sesión: sueltan las que van a un equipo que ya no está o que cambió de llave.
+- Inicio de sesión: 10 intentos por correo y origen cada 15 min (quien prueba contraseñas se
+  bloquea a sí mismo, no al dueño), 200 por correo y 40 por origen. Los correos son una
+  dirección sola: no se aceptan formas como `Nombre <correo>`.
+- **La identidad de un equipo es su llave; el nombre es una etiqueta.** Una llave aparece una
+  sola vez en la cuenta: inscribir de nuevo el mismo equipo con otro nombre lo renombra (no lo
+  duplica), y revocar o quitar un equipo deja fuera a su llave, se llame como se llame (tampoco
+  sirve para firmar pedidos a esta API).
+- Un pedido de inscripción que vino del QR del panel solo lo ve y lo aprueba la cuenta que
+  mostró ese QR. Uno con código lo aprueba quien tenga el código y una sesión: por eso el equipo
+  muestra a qué cuenta entró, y la app de escritorio no enciende el acceso remoto por su cuenta.
+- El aviso `revoked` llega a todas las conexiones de la cuenta, no solo a los agentes: quien
+  tenga una sesión abierta HACIA el equipo revocado también la suelta.
+- Una conexión de señalización que el servidor ya no reconoce (equipo revocado o quitado) se
+  corta al primer mensaje; al reconectar, el equipo recibe el rechazo.
+- Si al aprobar ya existe otro equipo con ese nombre, el nuevo entra como `nombre-2`, `nombre-3`…
+  (`/api/enroll/approve` y `/api/enroll/poll` devuelven el nombre final).
 
 Fechas en RFC 3339; `last_seen` puede venir vacío.
 

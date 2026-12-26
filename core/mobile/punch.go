@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/jmbustos1/remote-dev-access/core/punch"
 	"github.com/jmbustos1/remote-dev-access/core/stun"
@@ -25,6 +26,8 @@ type PunchSession struct {
 
 	mu sync.Mutex
 	tc *tunnel.Conn // canal QUIC (fase 4), se abre con la primera terminal
+
+	closedByApp atomic.Bool // Close lo llamó la app: no hace falta avisarle
 }
 
 // OpenPunchSession abre el socket y reúne los candidatos (bloquea ~1 s: llamarlo
@@ -63,6 +66,7 @@ func (p *PunchSession) Connect(candidates string) error { return p.s.Connect(can
 func (p *PunchSession) Send(text string) error          { return p.s.Send(text) }
 
 func (p *PunchSession) Close() {
+	p.closedByApp.Store(true)
 	p.mu.Lock()
 	if p.tc != nil {
 		p.tc.Close()

@@ -178,11 +178,22 @@ func (s *Server) bind(body string, from netip.AddrPort) []byte {
 		s.sessions[id] = ses
 		log.Info("sesión nueva en el relay", "session", id, "sesiones", len(s.sessions))
 	}
-	if old := ses.addr[side]; old != from {
-		// Primera vez, o el NAT de ese lado cambió de puerto: vale la dirección nueva.
-		delete(s.addrs, old)
+	me := peer{id, side}
+	if old := ses.addr[side]; old != from || s.addrs[from] != me {
+		// Primera vez, el NAT de ese lado cambió de puerto, o la dirección se la había
+		// llevado otra sesión: vale lo que dice este BIND.
+		if s.addrs[old] == me {
+			delete(s.addrs, old)
+		}
+		// Si esa dirección era de otra sesión (la misma IP:puerto reusada), allá deja de
+		// valer: una dirección pertenece a una sola sesión.
+		if prev, ok := s.addrs[from]; ok && prev != me {
+			if ps := s.sessions[prev.session]; ps != nil {
+				ps.addr[prev.side] = netip.AddrPort{}
+			}
+		}
 		ses.addr[side] = from
-		s.addrs[from] = peer{id, side}
+		s.addrs[from] = me
 		log.Info("lado registrado", "session", id, "lado", f[2], "from", from, "completo", ses.addr[0].IsValid() && ses.addr[1].IsValid())
 	}
 	ses.seen = time.Now()
@@ -217,8 +228,12 @@ func (s *Server) Sweep() {
 	s.init()
 	for id, ses := range s.sessions {
 		if time.Since(ses.seen) > s.SessionIdle {
-			delete(s.addrs, ses.addr[0])
-			delete(s.addrs, ses.addr[1])
+			// Solo las direcciones que siguen siendo suyas: una sesión nueva pudo reusarlas.
+			for side, a := range ses.addr {
+				if s.addrs[a] == (peer{id, side}) {
+					delete(s.addrs, a)
+				}
+			}
 			delete(s.sessions, id)
 			logx.For(logx.StageRelay).Info("sesión terminada en el relay", "session", id, "quedan", len(s.sessions))
 		}

@@ -152,16 +152,27 @@ func cmdApprove(args []string) int {
 			return 1
 		}
 	}
-	if err := c.Signed(ctx, e.cfg, e.signer, http.MethodPost, "/api/enroll/approve", map[string]string{"code": code}, nil); err != nil {
+	var out struct{ Device string }
+	if err := c.Signed(ctx, e.cfg, e.signer, http.MethodPost, "/api/enroll/approve", map[string]string{"code": code}, &out); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
-	fmt.Printf("✓ %s agregado\n", p.Name)
+	if out.Device != "" && out.Device != p.Name {
+		fmt.Printf("✓ agregado como %q (ya había un equipo llamado %q)\n", out.Device, p.Name)
+	} else {
+		fmt.Printf("✓ %s agregado\n", p.Name)
+	}
 	return 0
 }
 
 // rda account: muestra la cuenta de este equipo y sus equipos.
 func cmdAccount(args []string) int {
+	fs := flag.NewFlagSet("account", flag.ExitOnError)
+	fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "uso: rda account")
+		return 2
+	}
 	e := mustEnrolled()
 	c := &device.Client{API: e.cfg.API}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -187,6 +198,9 @@ func cmdAccount(args []string) int {
 
 // rda revoke <equipo>: lo deja fuera de la cuenta (no puede volver a conectarse).
 func cmdRevoke(args []string) int {
+	fs := flag.NewFlagSet("revoke", flag.ExitOnError)
+	fs.Parse(args)
+	args = fs.Args()
 	if len(args) != 1 {
 		fmt.Fprintln(os.Stderr, "uso: rda revoke <equipo>")
 		return 2
@@ -205,6 +219,15 @@ func cmdRevoke(args []string) int {
 
 // rda logout: quita este equipo de la cuenta.
 func cmdLogout(args []string) int {
+	fs := flag.NewFlagSet("logout", flag.ExitOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(os.Stderr, "uso: rda logout\nQuita ESTE equipo de su cuenta: deja de recibir conexiones y de ver los demás equipos.")
+	}
+	fs.Parse(args) // con -h muestra la ayuda y termina, sin tocar nada
+	if fs.NArg() != 0 {
+		fs.Usage()
+		return 2
+	}
 	e, err := loadEnrolled()
 	if err != nil {
 		fmt.Println("este equipo no está inscrito")
@@ -252,8 +275,10 @@ func cmdServeLocal(args []string) int {
 		Store: account.NewMemStore(devices), Mailer: printMailer{}, CA: ca, BaseURL: *base,
 		SignalingURL: "ws" + strings.TrimPrefix(*base, "http") + "/ws",
 	}
+	sig := signaling.NewServer(devices)
+	svc.OnRevoke = func(ctx context.Context, account, name, key string) { sig.Hub().NotifyRevoked(ctx, account, name, key) }
 	mux := http.NewServeMux()
-	mux.Handle("/ws", signaling.NewServer(devices))
+	mux.Handle("/ws", sig)
 	mux.Handle("/api/", svc.Handler())
 	if _, err := os.Stat(filepath.Join(*web, "index.html")); err == nil {
 		mux.Handle("/", http.FileServer(http.Dir(*web)))

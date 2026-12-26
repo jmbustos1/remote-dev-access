@@ -49,10 +49,12 @@ type Client struct {
 	conn  *websocket.Conn
 	ready chan struct{} // se cierra cuando hay conexión
 
-	rejectOnce sync.Once
-	rejected   chan struct{} // se cierra si el servidor rechaza la identidad de este equipo
-	rejectErr  error
+	rejected  chan struct{} // se cierra si el servidor rechaza la identidad de este equipo
+	rejectErr error
 }
+
+// serverSaid: un error que mandó el servidor (no un fallo de red).
+type serverSaid struct{ error }
 
 // errRejected: el servidor no acepta a este equipo (no inscrito, revocado, token malo).
 // Reintentar no lo arregla, así que quien espera la conexión se entera de inmediato.
@@ -69,12 +71,14 @@ func Start(cfg ClientConfig) *Client {
 // WaitConnected espera hasta que haya conexión (o ctx venza).
 func (c *Client) WaitConnected(ctx context.Context) error {
 	c.mu.Lock()
-	ready := c.ready
+	ready, rejected := c.ready, c.rejected
 	c.mu.Unlock()
 	select {
 	case <-ready:
 		return nil
-	case <-c.rejected:
+	case <-rejected:
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		return c.rejectErr
 	case <-ctx.Done():
 		return fmt.Errorf("sin conexión con la señalización: %w", ctx.Err())
@@ -136,7 +140,14 @@ func (c *Client) run() {
 		}
 		var rej errRejected
 		if errors.As(err, &rej) {
-			c.rejectOnce.Do(func() { c.rejectErr = err; close(c.rejected) })
+			c.mu.Lock()
+			select {
+			case <-c.rejected: // ya avisado
+			default:
+				c.rejectErr = err
+				close(c.rejected)
+			}
+			c.mu.Unlock()
 		}
 		// Si la sesión duró, el corte fue normal (p. ej. el límite de 2 h de API
 		// Gateway): reconectar rápido. Si falló al tiro, esperar cada vez más.
@@ -174,7 +185,7 @@ func (c *Client) prove(ctx context.Context, conn *websocket.Conn) error {
 			case want:
 				return in, nil
 			case "error":
-				return Incoming{}, errors.New(in.Error)
+				return Incoming{}, serverSaid{errors.New(in.Error)}
 			}
 		}
 	}
@@ -230,13 +241,25 @@ func (c *Client) session() error {
 	defer conn.CloseNow()
 	if c.cfg.Token == "" {
 		if err := c.prove(dialCtx, conn); err != nil {
-			return errRejected{fmt.Errorf("la señalización no aceptó la llave de este equipo: %w", err)}
+			// Solo es un rechazo si el servidor lo dijo. Un corte de red a mitad de la
+			// prueba es un fallo pasajero: se reintenta, sin marcar al equipo como rechazado.
+			var said serverSaid
+			if errors.As(err, &said) {
+				return errRejected{fmt.Errorf("la señalización no aceptó la llave de este equipo: %w", err)}
+			}
+			return fmt.Errorf("se cortó la conexión mientras este equipo se identificaba: %w", err)
 		}
 	}
 
 	c.mu.Lock()
 	c.conn = conn
 	close(c.ready)
+	// Conectó: un rechazo anterior (p. ej. antes de inscribirse de nuevo) queda atrás.
+	select {
+	case <-c.rejected:
+		c.rejected, c.rejectErr = make(chan struct{}), nil
+	default:
+	}
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()

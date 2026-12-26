@@ -5,27 +5,26 @@ description: Prueba la APK de remote-dev-access en un emulador Android de punta 
 
 # Probar la APK en el emulador
 
-Todo pasa por `scripts/emu-test.sh` (desde la raíz del repo). No toca AWS, ni el
-celular del usuario, ni su agente real: usa señalización local (:8791), un agente
-`pc-test` con su propio `authorized_keys` en `/tmp/rda-emu/` y la sesión de tmux
-`rda-test` en **su propio servidor de tmux** (`tmux -L rda-test …`): nunca en el tmux del
-usuario ni en el de rda (`tmux -L rda`).
+Todo pasa por `scripts/emu-test.sh` (desde la raíz del repo). No toca AWS, ni el celular del
+usuario, ni su agente real: levanta `rda serve-local` (panel, cuentas y señalización en
+memoria, :8791), crea la cuenta `prueba@example.com`, inscribe un agente `pc-test` con su
+identidad en `/tmp/rda-emu/pc` y usa la sesión de tmux `rda-test` en **su propio servidor de
+tmux** (`tmux -L rda-test …`): nunca en el tmux del usuario ni en el de rda (`tmux -L rda`).
 
 ## Flujo
 
-1. `make build apk` (el script usa `bin/rda`, `bin/rda-agent` y la APK más nueva de `bin/`).
-2. `scripts/emu-test.sh up` → levanta el AVD `Pixel_7` en **modo solo lectura**, instala,
-   configura la app buscando botones por su texto, genera y autoriza la llave, conecta
-   y abre la terminal. Imprime `tmux ve la terminal de CxF` y deja una captura en
-   `/tmp/rda-emu/shot.png`. Si falta espacio: `MAKE_SPACE=1 scripts/emu-test.sh up`.
-   - `scripts/emu-test.sh up-cuenta` hace lo mismo **con una cuenta** (fase 8): levanta
-     `rda serve-local`, crea una cuenta de prueba, inscribe `pc-test` y el teléfono y los aprueba
-     por la API. Prueba inscripción, señalización con llave y terminal con certificado. Requiere
-     `make web` (usa `web/app/out`). Correr los dos: `up` cubre la configuración con token que
-     tienen los teléfonos ya instalados.
-   - Probar el QR del panel sin cámara: con el teléfono fuera de la cuenta, pedir un ticket
-     (`POST /api/enroll/ticket` con la cookie de `/tmp/rda-emu/cookies`) y abrir
+1. `make build web apk` (el script usa `bin/rda`, `bin/rda-agent`, `web/app/out` y la APK más
+   nueva de `bin/`).
+2. `scripts/emu-test.sh up` → levanta el AVD `Pixel_7` en **modo solo lectura**, instala, apunta
+   la app al servidor local (Ajustes → "Servidor de la cuenta"), **inicia sesión en la app** con
+   correo y contraseña, conecta con `pc-test` y abre la terminal. Imprime `tmux ve la terminal de
+   CxF` y deja una captura en `/tmp/rda-emu/shot.png`. Si falta espacio: `MAKE_SPACE=1 scripts/emu-test.sh up`.
+   - Probar el QR del panel sin cámara: quitar el teléfono de la cuenta (Ajustes), pedir un ticket
+     (`curl -b /tmp/rda-emu/cookies -X POST http://127.0.0.1:8791/api/enroll/ticket`) y abrir
      `adb -s emulator-5560 shell am start -a android.intent.action.VIEW -d "netspider://enroll?ticket=<ticket>"`.
+     La app muestra un código; se aprueba con `POST /api/enroll/approve {"code": …}`.
+   - El botón "Escanear el QR del panel" abre el escáner de Google Play ("Scan code"); en el
+     emulador solo se puede comprobar que abre.
 3. Mirar `/tmp/rda-emu/shot.png` con Read y verificar lo que cambió.
 4. `scripts/emu-test.sh down` al terminar (siempre).
 
@@ -34,10 +33,10 @@ usuario ni en el de rda (`tmux -L rda`).
 - `scripts/emu-test.sh ui` → textos visibles con su centro `x y` en **coordenadas reales**
   (1080×2400 en Pixel_7). Las capturas que muestra Read vienen escaladas (900×2000):
   multiplicar por 1,2 para tocar lo que se ve en una captura.
-- `scripts/emu-test.sh tap-text "Abrir terminal (tmux)"` espera a que aparezca y lo toca.
+- `scripts/emu-test.sh tap-text "Abrir terminal"` espera a que aparezca y lo toca.
 - `scripts/emu-test.sh size` → columnas×filas que ve tmux. Es la prueba más barata de que
   el layout de la terminal está bien (con teclado cerrado ~50×47; con teclado ~50×27).
-- Logs de la app: pestaña Logs → activar "Debug" → `ui` para leerlos (líneas
+- Logs de la app: Ajustes → "Ver registros" → activar "Debug" → `ui` para leerlos (líneas
   "tamaño de terminal", "abriendo terminal", etc.). Logs del agente: `scripts/emu-test.sh logs`.
 
 ## Probar el teclado como usuario
@@ -66,12 +65,11 @@ tmux -L rda-test display -p -t rda-test '#{pane_in_mode}'                   # �
 ```
 Luego un toque simple debe seguir abriendo el teclado (`size` → ~50×25).
 
-## Si `up` falla en "configurando la app"
+## Si `up` falla al escribir en la app
 
-Pasó una vez (2026-11-10) que la app quedó "Señalización: sin configurar" aunque la llave se
-generó; la repetición pasó completa. Probablemente el texto se escribió antes de que el campo
-tuviera foco. Si se repite: `shot` después de cada `tap_text` de Ajustes para ver cuál campo
-quedó vacío.
+`adb input text` a veces pierde la primera letra o escribe antes de que el campo tenga foco. El
+script ya espera el foco, comprueba el campo del servidor y reintenta; si falla en otro campo,
+`shot` para ver cuál quedó mal.
 
 ## Si lo que se "ve" no calza con lo que pasa
 

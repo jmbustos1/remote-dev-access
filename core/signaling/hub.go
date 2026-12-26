@@ -142,11 +142,19 @@ type Store interface {
 	// ClearConnection borra la conexión y devuelve su Addr.
 	ClearConnection(ctx context.Context, connID string) (string, error)
 	ConnectionOf(ctx context.Context, addr string) (string, error)
+	// AccountConns son las conexiones activas de una cuenta: agentes y clientes.
+	AccountConns(ctx context.Context, account string) ([]string, error)
 }
 
 // Poster envía un mensaje a una conexión abierta (ErrGone si ya no existe).
 type Poster interface {
 	Post(ctx context.Context, connID string, msg []byte) error
+}
+
+// Closer lo implementa un Poster que además puede cortar una conexión (API Gateway, el
+// servidor local). Sirve para no dejar "conectado" a quien el servidor ya olvidó.
+type Closer interface {
+	Close(ctx context.Context, connID string) error
 }
 
 // RelayProvider dice dónde está el relay (último escalón, ver core/relay).
@@ -317,6 +325,13 @@ type Outbound struct {
 func (h *Hub) Message(ctx context.Context, connID string, body []byte) error {
 	c, err := h.Store.Conn(ctx, connID)
 	if err != nil {
+		// El servidor ya no conoce esta conexión (el equipo fue revocado o quitado, o venció):
+		// se corta, para que ese equipo no siga creyéndose conectado; al reconectar verá por qué.
+		if errors.Is(err, ErrNotFound) {
+			if cl, ok := h.Poster.(Closer); ok {
+				cl.Close(ctx, connID)
+			}
+		}
 		return ErrUnauthorized
 	}
 	var in inbound
@@ -340,8 +355,9 @@ func (h *Hub) Message(ctx context.Context, connID string, body []byte) error {
 		sort.Slice(devs, func(i, j int) bool { return devs[i].Name < devs[j].Name })
 		return h.reply(ctx, connID, Outbound{Type: "devices", Devices: devs})
 	case "signal":
-		if in.To == "" || len(in.Data) == 0 {
-			return h.reply(ctx, connID, Outbound{Type: "error", Error: "signal requiere to y data"})
+		if in.To == "" || len(in.Data) == 0 || strings.ContainsRune(in.To, '/') {
+			// Sin "/": el destino es siempre un nombre dentro de la cuenta de quien envía.
+			return h.reply(ctx, connID, Outbound{Type: "error", Error: "signal requiere to (un nombre de equipo) y data"})
 		}
 		if len(in.Data) > 4096 {
 			return h.reply(ctx, connID, Outbound{Type: "error", Error: "data demasiado grande"})
@@ -374,7 +390,7 @@ func (h *Hub) relay(ctx context.Context, connID string, c Conn, in inbound) erro
 		raw, _ := json.Marshal(info)
 		return h.reply(ctx, connID, Outbound{Type: "relay", Data: raw})
 	}
-	if !relay.ValidSession(in.Session) || in.To == "" {
+	if !relay.ValidSession(in.Session) || in.To == "" || strings.ContainsRune(in.To, '/') {
 		info.Error = "relay requiere to y session"
 		return answer()
 	}
@@ -409,6 +425,32 @@ func (h *Hub) relay(ctx context.Context, connID string, c Conn, in inbound) erro
 		return answer()
 	}
 	return h.reply(ctx, connID, Outbound{Type: "relay", From: in.To, Data: raw})
+}
+
+// RevokedNotice es el aviso que reciben los equipos de una cuenta cuando cambia la lista
+// de llaves que la cuenta ya no acepta. Con Key: esa llave fue revocada (cortar sus
+// sesiones ya). Siempre: volver a pedir la lista completa, que es la que manda.
+type RevokedNotice struct {
+	Name string `json:"name,omitempty"`
+	Key  string `json:"key,omitempty"` // huella de la llave revocada ("SHA256:…")
+}
+
+// NotifyRevoked avisa a los agentes conectados de la cuenta. Es lo que hace que
+// revocar corte una terminal ya abierta: la sesión va directo entre los dos equipos,
+// pero cada agente sigue conectado aquí y es él quien la cierra.
+func (h *Hub) NotifyRevoked(ctx context.Context, account, name, keyFingerprint string) error {
+	// A todas las conexiones de la cuenta, no solo a los agentes: quien tiene una terminal
+	// abierta HACIA el equipo revocado (un `rda ssh`, el teléfono) también debe soltarla.
+	conns, err := h.Store.AccountConns(ctx, account)
+	if err != nil {
+		return err
+	}
+	raw, _ := json.Marshal(RevokedNotice{Name: name, Key: keyFingerprint})
+	msg, _ := json.Marshal(Outbound{Type: "revoked", Data: raw})
+	for _, conn := range conns {
+		h.Poster.Post(ctx, conn, msg) // si ya se fue, se entera al reconectar (lista de revocados)
+	}
+	return nil
 }
 
 func (h *Hub) reply(ctx context.Context, connID string, o Outbound) error {

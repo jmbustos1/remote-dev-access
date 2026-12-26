@@ -21,7 +21,7 @@ export default function Page() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (password.length < 8) { setShort(true); return; }
+    if (password.length < 8 || new TextEncoder().encode(password).length > 72) { setShort(true); return; }
     setShort(false); setBusy(true);
     try {
       await api.register(email.trim(), name.trim(), password);

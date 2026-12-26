@@ -3,6 +3,8 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
 	"time"
 
 	"github.com/jmbustos1/remote-dev-access/core/punch"
@@ -22,6 +24,9 @@ type SignalListener interface {
 type SignalClient struct {
 	d *rendezvous.Dialer
 	l SignalListener
+
+	mu     sync.Mutex
+	cancel context.CancelFunc // del intento de conexión en curso
 }
 
 // StartSignal conecta con la señalización en segundo plano.
@@ -54,10 +59,21 @@ func (c *SignalClient) RefreshDevices() {
 }
 
 // Connect arma la sesión con pc vía señalización + hole punching. Bloquea hasta
-// conectar o fallar (~45 s como máximo): llamarlo fuera del hilo de UI.
+// conectar o fallar: llamarlo fuera del hilo de UI. Un Connect nuevo, o Cancel, detiene
+// al que esté en curso: si siguiera, su segunda oferta haría que el PC cerrara la sesión
+// que se abrió después.
+//
+// Si la sesión se cierra sola más tarde (el equipo salió de la cuenta, p. ej.), l recibe
+// un evento "closed". No lo recibe cuando la cierra la app con Close.
 func (c *SignalClient) Connect(pc string, l PunchListener) (*PunchSession, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
+	c.mu.Lock()
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.cancel = cancel
+	c.mu.Unlock()
 	s, err := c.d.Connect(ctx, pc, func(e punch.Event) {
 		addr := ""
 		if e.Addr.IsValid() {
@@ -66,9 +82,33 @@ func (c *SignalClient) Connect(pc string, l PunchListener) (*PunchSession, error
 		l.OnPunchEvent(e.Kind.String(), addr, e.RTT.Milliseconds(), e.Text)
 	})
 	if err != nil {
+		if ctx.Err() == context.Canceled {
+			return nil, errors.New("conexión cancelada")
+		}
 		return nil, err
 	}
-	return &PunchSession{s: s}, nil
+	if ctx.Err() == context.Canceled { // cancelado justo al conectar
+		s.Close()
+		return nil, errors.New("conexión cancelada")
+	}
+	p := &PunchSession{s: s}
+	go func() {
+		<-s.Done()
+		if !p.closedByApp.Load() {
+			l.OnPunchEvent("closed", "", 0, "la sesión se cerró: el equipo ya no está en la cuenta o se cortó el canal")
+		}
+	}()
+	return p, nil
+}
+
+// Cancel detiene el intento de conexión en curso, si hay uno.
+func (c *SignalClient) Cancel() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cancel != nil {
+		c.cancel()
+		c.cancel = nil
+	}
 }
 
 // Close desconecta de la señalización (no cierra sesiones ya establecidas).

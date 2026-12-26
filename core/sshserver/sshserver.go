@@ -67,6 +67,9 @@ type Config struct {
 	// Trust devuelve la llave pública de la cuenta y su identificador, o nil si este PC
 	// no está inscrito. Se consulta en cada intento: inscribir no requiere reiniciar.
 	Trust func() (ca ssh.PublicKey, account string)
+	// Revoked dice si la cuenta ya no acepta esa llave (huella "SHA256:…"): equipos
+	// revocados o quitados. La lista la mantiene el agente con los avisos de la cuenta.
+	Revoked func(keyFingerprint string) bool
 	// Command reemplaza a tmux (tests).
 	Command []string
 }
@@ -75,10 +78,13 @@ type Config struct {
 type Server struct {
 	cfg  Config
 	sshc *ssh.ServerConfig
+
+	mu    sync.Mutex
+	conns map[*ssh.ServerConn]string // conexiones abiertas → huella de la llave con que entraron
 }
 
 func New(cfg Config) *Server {
-	s := &Server{cfg: cfg}
+	s := &Server{cfg: cfg, conns: map[*ssh.ServerConn]string{}}
 	s.sshc = &ssh.ServerConfig{PublicKeyCallback: s.checkKey}
 	s.sshc.AddHostKey(cfg.HostKey)
 	return s
@@ -89,6 +95,11 @@ func (s *Server) checkKey(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permis
 	fp := ssh.FingerprintSHA256(key)
 	if cert, ok := key.(*ssh.Certificate); ok {
 		return s.checkCert(cert)
+	}
+	if s.cfg.Revoked != nil && s.cfg.Revoked(fp) {
+		// También para las llaves sueltas: una llave que la cuenta revocó no entra por otro lado.
+		log.Warn("llave revocada por la cuenta: rechazada", "fingerprint", fp)
+		return nil, errors.New("esa llave fue quitada de la cuenta")
 	}
 	data, err := os.ReadFile(s.cfg.AuthorizedKeysFile)
 	if err != nil {
@@ -103,16 +114,15 @@ func (s *Server) checkKey(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permis
 		data = rest
 		if bytes.Equal(k.Marshal(), key.Marshal()) {
 			log.Info("llave autorizada", "fingerprint", fp, "comentario", comment)
-			return &ssh.Permissions{Extensions: map[string]string{"comment": comment}}, nil
+			return &ssh.Permissions{Extensions: map[string]string{"comment": comment, "fp": fp}}, nil
 		}
 	}
 	log.Warn("llave NO autorizada (agrégala con: rda-agent -authorize '<llave pública>')", "fingerprint", fp)
 	return nil, fmt.Errorf("llave %s no autorizada", fp)
 }
 
-// checkCert acepta un certificado solo si lo firmó la llave de la cuenta de este PC y
-// es para esa cuenta. Un equipo revocado no llega hasta aquí: la señalización ya no
-// le entrega sus pedidos.
+// checkCert acepta un certificado solo si lo firmó la llave de la cuenta de este PC, es
+// para esa cuenta, está vigente y la cuenta no revocó esa llave.
 func (s *Server) checkCert(cert *ssh.Certificate) (*ssh.Permissions, error) {
 	log := logx.For(logx.StageSSH)
 	if s.cfg.Trust == nil {
@@ -126,12 +136,44 @@ func (s *Server) checkCert(cert *ssh.Certificate) (*ssh.Permissions, error) {
 		log.Warn("certificado de otra cuenta: rechazado", "equipo", cert.KeyId)
 		return nil, errors.New("certificado no firmado por la cuenta de este PC")
 	}
+	// Tiene que nombrar a la cuenta y tener vencimiento: un certificado "para cualquiera"
+	// o eterno no lo emite la cuenta (los eternos son de antes de que vencieran; ese
+	// equipo debe renovarlo).
+	if len(cert.ValidPrincipals) == 0 || cert.ValidBefore == ssh.CertTimeInfinity {
+		log.Warn("certificado sin cuenta o sin vencimiento: rechazado", "equipo", cert.KeyId)
+		return nil, errors.New("certificado antiguo: ese equipo debe renovarlo (rda account, o volver a abrir la app)")
+	}
 	if err := (&ssh.CertChecker{}).CheckCert(account, cert); err != nil {
 		log.Warn("certificado inválido", "equipo", cert.KeyId, "err", err)
 		return nil, err
 	}
+	if s.cfg.Revoked != nil && s.cfg.Revoked(ssh.FingerprintSHA256(cert.Key)) {
+		log.Warn("equipo revocado: rechazado", "equipo", cert.KeyId)
+		return nil, errors.New("ese equipo fue quitado de la cuenta")
+	}
 	log.Info("equipo de la cuenta aceptado", "equipo", cert.KeyId)
-	return &ssh.Permissions{Extensions: map[string]string{"comment": cert.KeyId}}, nil
+	return &ssh.Permissions{Extensions: map[string]string{"comment": cert.KeyId, "fp": ssh.FingerprintSHA256(cert.Key)}}, nil
+}
+
+// CloseRevoked cierra las conexiones abiertas cuya llave ya está revocada y devuelve
+// cuántas eran. Se llama cada vez que cambia la lista (un aviso, o la lista de la cuenta
+// al reconectar): así una revocación que este PC no alcanzó a oír igual corta la terminal.
+func (s *Server) CloseRevoked() int {
+	if s.cfg.Revoked == nil {
+		return 0
+	}
+	s.mu.Lock()
+	var gone []*ssh.ServerConn
+	for sc, fp := range s.conns {
+		if s.cfg.Revoked(fp) {
+			gone = append(gone, sc)
+		}
+	}
+	s.mu.Unlock()
+	for _, sc := range gone {
+		sc.Close()
+	}
+	return len(gone)
 }
 
 // Handle hace el handshake SSH sobre conn y atiende sus canales. Bloquea.
@@ -144,6 +186,25 @@ func (s *Server) Handle(conn net.Conn) {
 		return
 	}
 	defer sc.Close()
+	fp := sc.Permissions.Extensions["fp"]
+	s.mu.Lock()
+	s.conns[sc] = fp
+	s.mu.Unlock()
+	// La llave pudo revocarse entre su comprobación y este punto (el saludo SSH toma su
+	// tiempo): con la conexión ya anotada, se comprueba otra vez. Desde aquí, cualquier
+	// revocación posterior la encuentra CloseRevoked.
+	if s.cfg.Revoked != nil && s.cfg.Revoked(fp) {
+		log.Warn("llave revocada durante la conexión: rechazada", "llave", sc.Permissions.Extensions["comment"])
+		s.mu.Lock()
+		delete(s.conns, sc)
+		s.mu.Unlock()
+		return
+	}
+	defer func() {
+		s.mu.Lock()
+		delete(s.conns, sc)
+		s.mu.Unlock()
+	}()
 	log.Info("sesión SSH iniciada", "cliente", string(sc.ClientVersion()), "llave", sc.Permissions.Extensions["comment"])
 	go ssh.DiscardRequests(reqs)
 	for nc := range chans {

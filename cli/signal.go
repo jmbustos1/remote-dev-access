@@ -22,10 +22,14 @@ import (
 // current es la identidad de cuenta con que se armó la conexión (nil = heredado, con token).
 var current *enrolled
 
-// signalingFlags resuelve con qué identidad conectarse a la señalización:
-//   - heredado: -url, -device y -token (o RDA_URL, RDA_DEVICE, RDA_TOKEN);
-//   - si no hay token: la cuenta de este equipo (`rda login`), como cliente, para
-//     convivir con el agente que corra aquí mismo.
+// signalingFlags resuelve con qué identidad conectarse a la señalización, en orden:
+//  1. -token escrito en la línea de comandos (heredado, a propósito);
+//  2. la cuenta de este equipo (`rda login`), como cliente, para convivir con el agente
+//     que corra aquí mismo;
+//  3. el token del entorno (RDA_URL, RDA_DEVICE, RDA_TOKEN), si el equipo no tiene cuenta.
+//
+// La cuenta va antes que un token del entorno: una variable heredada de otra receta no
+// debe hacer que un equipo inscrito entre como heredado (ni suplantar a su propio agente).
 func signalingFlags(fs *flag.FlagSet) func() signaling.ClientConfig {
 	url := fs.String("url", os.Getenv("RDA_URL"), "heredado: URL de la señalización; env RDA_URL")
 	device := fs.String("device", os.Getenv("RDA_DEVICE"), "heredado: nombre de este dispositivo; env RDA_DEVICE")
@@ -35,16 +39,25 @@ func signalingFlags(fs *flag.FlagSet) func() signaling.ClientConfig {
 		if cached != nil {
 			return *cached
 		}
+		explicit := false
+		fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "token" })
 		var cfg signaling.ClientConfig
-		if *token != "" {
+		e, err := loadEnrolled()
+		switch {
+		case err == nil && !explicit:
+			if *token != "" {
+				fmt.Fprintln(os.Stderr, "aviso: este equipo está inscrito en una cuenta; se ignora el token del entorno (para usarlo igual: -token)")
+			}
+			current = e
+			cfg = e.cfg.Signaling(e.signer, signaling.RoleClient)
+		case *token != "":
 			if *url == "" || *device == "" {
-				fmt.Fprintln(os.Stderr, "con -token faltan -url y -device (o RDA_URL y RDA_DEVICE)")
+				fmt.Fprintln(os.Stderr, "con un token faltan la URL y el nombre (-url y -device, o RDA_URL y RDA_DEVICE)")
 				os.Exit(2)
 			}
 			cfg = signaling.ClientConfig{URL: *url, Device: *device, Token: *token}
-		} else {
-			current = mustEnrolled()
-			cfg = current.cfg.Signaling(current.signer, signaling.RoleClient)
+		default:
+			mustEnrolled() // explica que falta `rda login` y termina
 		}
 		cached = &cfg
 		return cfg

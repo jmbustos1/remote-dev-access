@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import dev.jmbustos.rda.mobile.Mobile
 import dev.jmbustos.rda.mobile.Terminal
 import dev.jmbustos.rda.mobile.TerminalListener
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,7 @@ object TerminalController : TerminalListener {
     @Volatile private var cols = 80
     @Volatile private var rows = 24
     private var terminal: Terminal? = null
+    @Volatile private var opening = 0
 
     private val _state = MutableStateFlow(TermState())
     val state: StateFlow<TermState> = _state
@@ -79,6 +81,7 @@ object TerminalController : TerminalListener {
     fun hide() = _state.update { it.copy(visible = false) }
 
     fun close() {
+        opening++ // una apertura en curso queda sin efecto
         terminal?.close() // OnExit actualiza el estado
         terminal = null
         _state.update { it.copy(visible = false, phase = TermPhase.Idle) }
@@ -178,26 +181,38 @@ object TerminalController : TerminalListener {
         }
         val key = settings.loadSshKey()
         if (key == null) {
-            fail("falta la llave SSH: créala en Ajustes y autorízala en el PC")
+            fail("falta la llave de este teléfono: quítalo de la cuenta en Ajustes y vuelve a entrar")
             return
         }
-        // En una cuenta: certificado de este teléfono y la llave del PC que informa la
-        // cuenta. Heredado: la llave recordada la primera vez.
+        // Certificado de este teléfono, y la llave del PC que informa la cuenta (no se
+        // confía a ciegas la primera vez).
         val acct = settings.loadAccount()
-        val known = if (acct != null) {
-            ConnectController.state.value.devices.firstOrNull { it.name == pc }?.key ?: ""
-        } else {
-            settings.knownHostKey(pc) ?: ""
+        if (acct == null) {
+            fail("este teléfono no está en una cuenta")
+            return
         }
+        val known = ConnectController.state.value.devices.firstOrNull { it.name == pc }?.key ?: ""
         val c = cols
         val r = rows
+        val mine = ++opening // si para cuando termine hay otra apertura más nueva, esta se descarta
         io.execute {
             LogStore.app("INFO", "abriendo terminal", "pc=$pc cols=$c rows=$r")
             runCatching {
-                if (acct != null) session.openTerminalAccount(key, acct.cert, known, c.toLong(), r.toLong(), "", this)
-                else session.openTerminal(key, known, c.toLong(), r.toLong(), "", this)
+                // El certificado dura poco y se renueva solo. Sin red para renovarlo se
+                // intenta con el que hay: si venció, el PC lo dice.
+                var cert = acct.cert
+                if (Mobile.certNeedsRenewal(cert)) {
+                    runCatching { Mobile.renewCert(acct.api, acct.account, acct.device, key) }
+                        .onSuccess { cert = it; AccountController.updateCert(acct.account, it) }
+                        .onFailure { LogStore.app("WARN", "no se pudo renovar el certificado", "err=${it.message}") }
+                }
+                session.openTerminalAccount(key, cert, known, c.toLong(), r.toLong(), "", this)
             }
                 .onSuccess { t ->
+                    if (mine != opening || _state.value.pc != pc) {
+                        runCatching { t.close() }
+                        return@onSuccess
+                    }
                     terminal = t
                     // Carrera: si el tamaño cambió mientras se abría (la página carga
                     // con el WebView aún sin medir), el aviso se perdió: lo reenviamos.
@@ -205,12 +220,11 @@ object TerminalController : TerminalListener {
                         LogStore.app("DEBUG", "tamaño cambió mientras abría la terminal", "antes=${c}x$r ahora=${cols}x$rows")
                         runCatching { t.resize(cols.toLong(), rows.toLong()) }
                     }
-                    if (acct == null && known.isEmpty()) settings.rememberHostKey(pc, t.hostKey())
                     _state.update { it.copy(phase = TermPhase.Open, hostFingerprint = t.hostFingerprint(), message = "") }
                     LogStore.app("INFO", "terminal abierta", "pc=$pc huella=${t.hostFingerprint()}")
                     main.post { focus() }
                 }
-                .onFailure { e -> fail(e.message ?: e.toString()) }
+                .onFailure { e -> if (mine == opening) fail(e.message ?: e.toString()) }
         }
     }
 

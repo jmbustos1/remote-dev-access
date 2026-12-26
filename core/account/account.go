@@ -21,9 +21,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -37,11 +39,14 @@ import (
 var (
 	ErrInvalid     = errors.New("datos inválidos")
 	ErrUnauthorize = errors.New("inicia sesión")
-	ErrForbidden   = errors.New("no permitido")
-	ErrNotFound    = errors.New("no existe")
-	ErrExists      = errors.New("ya existe")
-	ErrTooMany     = errors.New("demasiados intentos: espera unos minutos")
-	ErrUnverified  = errors.New("falta verificar el correo: revisa tu bandeja de entrada")
+	// ErrGone: el pedido lo firmó un equipo que la cuenta no tiene o ya revocó (HTTP 410).
+	// Es una respuesta definitiva, distinta de un fallo pasajero: el equipo se cierra.
+	ErrGone       = errors.New("este equipo ya no es parte de la cuenta")
+	ErrForbidden  = errors.New("no permitido")
+	ErrNotFound   = errors.New("no existe")
+	ErrExists     = errors.New("ya existe")
+	ErrTooMany    = errors.New("demasiados intentos: espera unos minutos")
+	ErrUnverified = errors.New("falta verificar el correo: revisa tu bandeja de entrada")
 )
 
 // Account es una cuenta.
@@ -52,6 +57,9 @@ type Account struct {
 	PassHash string
 	Verified bool
 	Created  int64
+	// Epoch sube con cada cambio de contraseña (y al verificar el correo). Las sesiones
+	// y los enlaces llevan la época con que se crearon: los de una anterior ya no valen.
+	Epoch int64
 }
 
 // Estados de una inscripción.
@@ -73,6 +81,9 @@ type Enrollment struct {
 	Account  string // quién la aprobó
 	Cert     string
 	Expires  int64
+	// Owner: si el pedido vino del QR del panel, la cuenta que mostró ese QR. Solo ella
+	// puede verlo y aprobarlo. Vacío: pedido con código, lo aprueba quien tenga el código.
+	Owner string
 }
 
 // Plazos.
@@ -81,10 +92,16 @@ const (
 	VerifyTTL  = 24 * time.Hour
 	ResetTTL   = 30 * time.Minute
 	SessionTTL = 30 * 24 * time.Hour
-	PollEvery  = 3 // segundos entre preguntas del equipo que espera
+	// CertTTL: cuánto vale el certificado de un equipo. Cada equipo lo renueva solo; uno
+	// revocado no puede, así que su acceso tiene tope aunque algún PC no reciba el aviso.
+	CertTTL   = 48 * time.Hour
+	PollEvery = 3 // segundos entre preguntas del equipo que espera
 	// TicketTTL: cuánto vale el QR del panel. Corto, porque basta verlo para usarlo;
 	// igual quien lo use queda esperando la confirmación del dueño.
 	TicketTTL = 60 * time.Second
+	// TicketGrace: margen sobre TicketTTL. Corto a propósito: el panel sigue mirando el
+	// ticket anterior unos segundos tras rotarlo, y el servidor no debe aceptarlo después.
+	TicketGrace = 2 * time.Second
 )
 
 // Tipos de token de un solo uso (y de sesión).
@@ -119,6 +136,14 @@ type Store interface {
 	DropConnections(ctx context.Context, id string) error
 	AccountDevices(ctx context.Context, account string) ([]signaling.Device, map[string]bool, error)
 
+	// Llaves que la cuenta ya no acepta, por huella. Van aparte de los dispositivos: no
+	// dependen de que el equipo siga en la lista ni de cómo se llame. exp: hasta cuándo
+	// hace falta recordarla (cuando su último certificado ya venció, deja de importar).
+	RevokeKey(ctx context.Context, account, fingerprint string, exp int64) error
+	UnrevokeKey(ctx context.Context, account, fingerprint string) error
+	RevokedKeys(ctx context.Context, account string) ([]string, error)
+	KeyRevoked(ctx context.Context, account, fingerprint string) (bool, error)
+
 	// Hit cuenta un intento bajo key y devuelve cuántos van en la ventana.
 	Hit(ctx context.Context, key string, window time.Duration) (int, error)
 }
@@ -130,6 +155,11 @@ type Mailer interface {
 
 // Service es la lógica de cuentas.
 type Service struct {
+	// OnRevoke (opcional) avisa a los equipos de la cuenta que cambió la lista de llaves
+	// revocadas (ver signaling.Hub.NotifyRevoked). keyFingerprint es la llave recién
+	// revocada, o "" si solo hay que volver a pedir la lista (una llave volvió a valer).
+	OnRevoke func(ctx context.Context, account, name, keyFingerprint string)
+
 	Store  Store
 	Mailer Mailer
 	// CA firma los certificados de los equipos (KMS en AWS, una llave local en desarrollo).
@@ -140,6 +170,11 @@ type Service struct {
 	// SignalingURL se le entrega a cada equipo aprobado.
 	SignalingURL string
 }
+
+// okPassword: entre 8 caracteres y 72 bytes (más que eso, bcrypt lo rechaza).
+func okPassword(p string) bool { return len(p) >= 8 && len(p) <= 72 }
+
+const passwordRule = "la contraseña debe tener entre 8 y 72 caracteres"
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("sin-cuenta"), bcrypt.DefaultCost)
 
@@ -185,7 +220,9 @@ func NormalizeUserCode(s string) string {
 }
 
 var (
-	emailRe = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
+	// Sin espacios ni los signos de las formas "Nombre <correo>" o con comentarios: una
+	// dirección, nada más (si no, variantes de un mismo buzón contaban como correos distintos).
+	emailRe = regexp.MustCompile("^[^@\\s<>()\\[\\],;:\"\\\\]+@[^@\\s<>()\\[\\],;:\"\\\\]+\\.[^@\\s<>()\\[\\],;:\"\\\\]+$")
 	nameRe  = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,30}$`)
 )
 
@@ -230,8 +267,11 @@ func (s *Service) limit(ctx context.Context, key string, max int, window time.Du
 func (s *Service) Register(ctx context.Context, email, name, password, ip string) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	name = strings.TrimSpace(name)
-	if !emailRe.MatchString(email) || len(email) > 200 || len(password) < 8 || len(password) > 200 || len(name) > 80 {
-		return fmt.Errorf("%w: correo válido y contraseña de 8 caracteres o más", ErrInvalid)
+	if !emailRe.MatchString(email) || len(email) > 200 || len(name) > 80 {
+		return fmt.Errorf("%w: correo inválido", ErrInvalid)
+	}
+	if !okPassword(password) {
+		return fmt.Errorf("%w: %s", ErrInvalid, passwordRule)
 	}
 	if err := s.limit(ctx, "register-ip:"+ip, 10, time.Hour); err != nil {
 		return err
@@ -250,34 +290,76 @@ func (s *Service) Register(ctx context.Context, email, name, password, ip string
 		if err != nil || old.Verified {
 			return nil
 		}
-		// No verificada: quien se registra ahora define nombre y contraseña.
-		old.Name, old.PassHash = name, string(hash)
-		if err := s.Store.UpdateAccount(ctx, old); err != nil {
-			return err
-		}
-		a = old
+		// Aún sin verificar: se manda otro enlace, pero la cuenta NO se toca. El nombre y
+		// la contraseña de este intento viajan con SU enlace y solo valen si se abre ese.
+		// Si no, alguien podría registrar el correo de otro y dejarle puesta su contraseña.
+		a.ID = old.ID
 	case err != nil:
 		return err
 	}
+	value, _ := json.Marshal(pendingVerify{ID: a.ID, Name: name, Hash: string(hash)})
 	token := randomHex(32)
-	if err := s.Store.PutToken(ctx, tokVerify, hashOf(token), a.ID, time.Now().Add(VerifyTTL).Unix()); err != nil {
+	if err := s.Store.PutToken(ctx, tokVerify, hashOf(token), string(value), time.Now().Add(VerifyTTL).Unix()); err != nil {
 		return err
 	}
-	html, text := verifyEmail(a.Name, s.BaseURL+"/verify/?token="+token)
-	return s.Mailer.Send(ctx, a.Email, "Confirma tu correo — NetSpider", html, text)
+	html, text := verifyEmail(name, s.BaseURL+"/verify/?token="+token)
+	return s.Mailer.Send(ctx, email, "Confirma tu correo — NetSpider", html, text)
 }
 
-// Verify confirma el correo con el token del enlace y devuelve la cuenta.
-func (s *Service) Verify(ctx context.Context, token string) (Account, error) {
-	id, err := s.takeToken(ctx, tokVerify, token)
-	if err != nil {
-		return Account{}, fmt.Errorf("%w: el enlace no es válido o ya venció", ErrInvalid)
+// pendingVerify es lo que guarda un enlace de verificación: con qué nombre y contraseña
+// queda la cuenta si se abre ESE enlace.
+type pendingVerify struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Hash string `json:"hash"`
+}
+
+// Verify confirma el correo con el token del enlace Y la contraseña que eligió quien
+// pidió ese enlace. Sin la contraseña, el enlace no hace nada.
+//
+// Por qué: si alguien registra el correo de otra persona, a esa persona le llegan dos
+// correos iguales (el suyo y el del otro). Cada enlace lleva la contraseña de SU
+// registro; como hay que escribirla, el enlace del otro no le sirve a la dueña del
+// correo (no la sabe) y el de ella no le sirve al otro (no lo recibe). Y abrir un
+// enlace ajeno no deja ninguna sesión iniciada.
+func (s *Service) Verify(ctx context.Context, token, password string) (Account, error) {
+	bad := fmt.Errorf("%w: el enlace no es válido o ya venció", ErrInvalid)
+	if token == "" {
+		return Account{}, bad
 	}
-	a, err := s.Store.Account(ctx, id)
+	h := hashOf(token)
+	raw, err := s.Store.Token(ctx, tokVerify, h)
 	if err != nil {
+		return Account{}, bad
+	}
+	var v pendingVerify
+	if json.Unmarshal([]byte(raw), &v) != nil || v.ID == "" || v.Hash == "" {
+		return Account{}, bad
+	}
+	// Pocos intentos por enlace: después hay que registrarse de nuevo.
+	if err := s.limit(ctx, "verify:"+h, 5, VerifyTTL); err != nil {
+		if errors.Is(err, ErrTooMany) { // un fallo pasajero del contador no gasta el enlace
+			s.Store.DeleteToken(ctx, tokVerify, h)
+			return Account{}, fmt.Errorf("%w: demasiados intentos con este enlace. Regístrate de nuevo para recibir otro", ErrInvalid)
+		}
 		return Account{}, err
 	}
-	a.Verified = true
+	if bcrypt.CompareHashAndPassword([]byte(v.Hash), []byte(password)) != nil {
+		return Account{}, fmt.Errorf("%w: esa no es la contraseña con que pediste este enlace. Si te llegaron dos correos, prueba con el otro", ErrUnauthorize)
+	}
+	if err := s.Store.DeleteToken(ctx, tokVerify, h); err != nil {
+		return Account{}, err
+	}
+	a, err := s.Store.Account(ctx, v.ID)
+	if err != nil {
+		return Account{}, bad
+	}
+	if a.Verified {
+		// Otro enlace de la misma cuenta ya se usó: los demás quedan sin efecto.
+		return Account{}, fmt.Errorf("%w: este correo ya está confirmado: inicia sesión", ErrInvalid)
+	}
+	a.Name, a.PassHash, a.Verified = v.Name, v.Hash, true
+	a.Epoch++
 	return a, s.Store.UpdateAccount(ctx, a)
 }
 
@@ -299,7 +381,13 @@ func (s *Service) Login(ctx context.Context, email, password, ip string) (Accoun
 	if err := s.limit(ctx, "login-ip:"+ip, 40, 15*time.Minute); err != nil {
 		return Account{}, err
 	}
-	if err := s.limit(ctx, "login:"+email, 10, 15*time.Minute); err != nil {
+	// Por correo Y origen: quien prueba contraseñas se bloquea a sí mismo, no al dueño de
+	// la cuenta (antes bastaba saber un correo para dejarlo sin entrar). El tope por correo
+	// solo, más alto, frena a quien reparta los intentos entre muchas direcciones.
+	if err := s.limit(ctx, "login:"+email+"|"+ip, 10, 15*time.Minute); err != nil {
+		return Account{}, err
+	}
+	if err := s.limit(ctx, "login:"+email, 200, 15*time.Minute); err != nil {
 		return Account{}, err
 	}
 	a, err := s.Store.AccountByEmail(ctx, email)
@@ -317,10 +405,26 @@ func (s *Service) Login(ctx context.Context, email, password, ip string) (Accoun
 	return a, nil
 }
 
+// stamp une la cuenta con su época: es el valor de una sesión o de un enlace de recuperación.
+func stamp(a Account) string { return a.ID + "|" + strconv.FormatInt(a.Epoch, 10) }
+
+// stamped devuelve la cuenta de un valor hecho con stamp, solo si la época sigue vigente.
+func (s *Service) stamped(ctx context.Context, value string) (Account, error) {
+	id, epoch, _ := strings.Cut(value, "|")
+	a, err := s.Store.Account(ctx, id)
+	if err != nil {
+		return Account{}, err
+	}
+	if epoch != strconv.FormatInt(a.Epoch, 10) {
+		return Account{}, ErrNotFound // creada antes del último cambio de contraseña
+	}
+	return a, nil
+}
+
 // NewSession abre una sesión y devuelve su token (va en la cookie).
-func (s *Service) NewSession(ctx context.Context, account string) (string, error) {
+func (s *Service) NewSession(ctx context.Context, a Account) (string, error) {
 	token := randomHex(32)
-	return token, s.Store.PutToken(ctx, tokSession, hashOf(token), account, time.Now().Add(SessionTTL).Unix())
+	return token, s.Store.PutToken(ctx, tokSession, hashOf(token), stamp(a), time.Now().Add(SessionTTL).Unix())
 }
 
 // SessionAccount devuelve la cuenta de una sesión.
@@ -328,11 +432,15 @@ func (s *Service) SessionAccount(ctx context.Context, token string) (Account, er
 	if token == "" {
 		return Account{}, ErrUnauthorize
 	}
-	id, err := s.Store.Token(ctx, tokSession, hashOf(token))
+	value, err := s.Store.Token(ctx, tokSession, hashOf(token))
 	if err != nil {
 		return Account{}, ErrUnauthorize
 	}
-	return s.Store.Account(ctx, id)
+	a, err := s.stamped(ctx, value)
+	if err != nil {
+		return Account{}, ErrUnauthorize
+	}
+	return a, nil
 }
 
 // EndSession cierra una sesión.
@@ -361,7 +469,7 @@ func (s *Service) ForgotPassword(ctx context.Context, email, ip string) error {
 		return nil
 	}
 	token := randomHex(32)
-	if err := s.Store.PutToken(ctx, tokReset, hashOf(token), a.ID, time.Now().Add(ResetTTL).Unix()); err != nil {
+	if err := s.Store.PutToken(ctx, tokReset, hashOf(token), stamp(a), time.Now().Add(ResetTTL).Unix()); err != nil {
 		return err
 	}
 	html, text := resetEmail(a.Name, s.BaseURL+"/reset/?token="+token)
@@ -371,21 +479,25 @@ func (s *Service) ForgotPassword(ctx context.Context, email, ip string) error {
 // ResetPassword cambia la contraseña con el token del correo. Recibir ese correo
 // también prueba que la dirección es de quien dice: la cuenta queda verificada.
 func (s *Service) ResetPassword(ctx context.Context, token, password string) error {
-	if len(password) < 8 || len(password) > 200 {
-		return fmt.Errorf("%w: la contraseña debe tener 8 caracteres o más", ErrInvalid)
+	if !okPassword(password) { // antes de gastar el enlace
+		return fmt.Errorf("%w: %s", ErrInvalid, passwordRule)
 	}
-	id, err := s.takeToken(ctx, tokReset, token)
+	bad := fmt.Errorf("%w: el enlace no es válido o ya venció", ErrInvalid)
+	value, err := s.takeToken(ctx, tokReset, token)
 	if err != nil {
-		return fmt.Errorf("%w: el enlace no es válido o ya venció", ErrInvalid)
+		return bad
 	}
-	a, err := s.Store.Account(ctx, id)
+	a, err := s.stamped(ctx, value) // un enlace pedido antes de otro cambio de contraseña ya no vale
 	if err != nil {
-		return err
+		return bad
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
+	// Subir la época cierra todas las sesiones abiertas y anula los demás enlaces: si
+	// alguien más había entrado, cambiar la contraseña lo deja fuera.
 	a.PassHash, a.Verified = string(hash), true
+	a.Epoch++
 	return s.Store.UpdateAccount(ctx, a)
 }

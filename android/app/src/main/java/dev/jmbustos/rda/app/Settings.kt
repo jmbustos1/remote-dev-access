@@ -10,12 +10,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-data class AppSettings(
-    val signalingUrl: String = "",
-    val deviceName: String = "",
-    val deviceToken: String = "",
-)
-
 /** Lo que guarda un teléfono inscrito en una cuenta. Nada de esto es secreto. */
 data class AccountInfo(
     val api: String,
@@ -28,26 +22,11 @@ data class AccountInfo(
 )
 
 /**
- * Ajustes de la app. URL y nombre van en claro (no son secretos); el token se
- * cifra con AES-GCM usando una llave que vive en el Android Keystore y nunca
- * sale del hardware del teléfono.
+ * Lo que la app guarda. La llave del teléfono se cifra con AES-GCM usando una llave
+ * que vive en el Android Keystore y nunca sale del hardware; lo demás no es secreto.
  */
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-
-    fun load() = AppSettings(
-        signalingUrl = prefs.getString(KEY_URL, "") ?: "",
-        deviceName = prefs.getString(KEY_NAME, "") ?: "",
-        deviceToken = prefs.getString(KEY_TOKEN, null)?.let(::decrypt) ?: "",
-    )
-
-    fun save(s: AppSettings) {
-        prefs.edit()
-            .putString(KEY_URL, s.signalingUrl.trim())
-            .putString(KEY_NAME, s.deviceName.trim())
-            .putString(KEY_TOKEN, if (s.deviceToken.isEmpty()) null else encrypt(s.deviceToken.trim()))
-            .apply()
-    }
 
     /** Origen del panel y la API de cuentas (se cambia solo para probar contra otro servidor). */
     fun apiBase(): String = prefs.getString(KEY_API, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_API
@@ -71,25 +50,12 @@ class SettingsStore(context: Context) {
         e.apply()
     }
 
-    /** Llave SSH privada del celular (PEM), cifrada igual que el token. */
+    /** Llave privada del teléfono (PEM), cifrada con el Keystore. */
     fun loadSshKey(): String? = prefs.getString(KEY_SSH, null)?.let(::decrypt)
 
     fun saveSshKey(pem: String) = prefs.edit().putString(KEY_SSH, encrypt(pem)).apply()
 
-    /**
-     * Llave pública de cada PC, recordada la primera vez que se conecta (como el
-     * known_hosts de OpenSSH). No es secreta: va en claro.
-     */
-    fun knownHostKey(pc: String): String? = prefs.getString(HOST_PREFIX + pc, null)
-
-    fun rememberHostKey(pc: String, key: String) = prefs.edit().putString(HOST_PREFIX + pc, key).apply()
-
-    fun forgetHostKey(pc: String) = prefs.edit().remove(HOST_PREFIX + pc).apply()
-
-    fun knownHosts(): Map<String, String> = prefs.all
-        .filterKeys { it.startsWith(HOST_PREFIX) }
-        .mapKeys { it.key.removePrefix(HOST_PREFIX) }
-        .mapValues { it.value.toString() }
+    fun clearSshKey() = prefs.edit().remove(KEY_SSH).apply()
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -128,11 +94,7 @@ class SettingsStore(context: Context) {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_ALIAS = "rda-settings"
         const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val KEY_URL = "signaling_url"
-        const val KEY_NAME = "device_name"
-        const val KEY_TOKEN = "device_token"
         const val KEY_SSH = "ssh_private_key"
-        const val HOST_PREFIX = "hostkey_"
         const val KEY_API = "api_base"
         const val ACCT = "account_"
         const val DEFAULT_API = "https://app.netspider.aetern.dev"

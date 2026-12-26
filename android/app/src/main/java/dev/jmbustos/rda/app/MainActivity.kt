@@ -11,8 +11,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -23,7 +21,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -31,9 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import dev.jmbustos.rda.mobile.Mobile
 
 private enum class Tab(val label: String, val icon: ImageVector) {
-    Pcs("PCs", Icons.Filled.PlayArrow),
-    Tests("Pruebas", Icons.Filled.Build),
-    Logs("Logs", Icons.Filled.List),
+    Pcs("Equipos", Icons.Filled.PlayArrow),
     Settings("Ajustes", Icons.Filled.Settings),
 }
 
@@ -42,7 +41,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (savedInstanceState == null) {
+        // Una vez por proceso (no "si es la primera vez que se crea la pantalla"): si Android
+        // cerró la app en segundo plano, el proceso es nuevo aunque la pantalla se restaure.
+        if (!LogStore.attached) {
+            LogStore.attached = true
             // verbose=true: el core manda también DEBUG; la pestaña Logs decide qué mostrar.
             Mobile.setLogListener(LogStore, true)
             LogStore.app("INFO", "app iniciada", "app=${BuildConfig.VERSION_NAME} core=${Mobile.version()}")
@@ -50,10 +52,10 @@ class MainActivity : ComponentActivity() {
         val settings = SettingsStore(applicationContext)
         TerminalController.init(this)
         AccountController.init(this)
-        if (savedInstanceState == null) {
-            ConnectController.configure(this, settings.load())
-            handleLink(intent)
-        }
+        // También al volver tras haber sido cerrada en segundo plano por Android: el
+        // proceso es nuevo (la conexión se perdió) aunque la pantalla se restaure.
+        ConnectController.ensureConfigured(this)
+        if (savedInstanceState == null) handleLink(intent)
         // Android 13+: sin este permiso la notificación de sesión activa no se ve.
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -87,34 +89,35 @@ class MainActivity : ComponentActivity() {
     private fun handleLink(intent: Intent?) {
         val uri = intent?.data ?: return
         if (uri.scheme != "netspider" || uri.host != "enroll") return
-        val ticket = uri.getQueryParameter("ticket")?.takeIf { it.matches(Regex("[0-9a-f]{16,64}")) } ?: return
         intent.data = null // que una rotación de pantalla no lo repita
         LogStore.app("INFO", "enlace de inscripción recibido (QR del panel)")
-        AccountController.start(AccountController.suggestedName(), ticket)
+        AccountController.fromLink(uri.toString())
     }
 }
 
 @Composable
 private fun App(settings: SettingsStore) {
     var tab by rememberSaveable { mutableIntStateOf(Tab.Pcs.ordinal) }
+    var logs by rememberSaveable { mutableStateOf(false) }
     val term by TerminalController.state.collectAsState()
-    // Al pedir la inscripción (p. ej. al llegar por el QR del panel), el código se
-    // muestra en la pestaña PCs: ir ahí esté donde esté la app.
     val acct by AccountController.state.collectAsState()
-    androidx.compose.runtime.LaunchedEffect(acct.phase) {
-        if (acct.phase == EnrollPhase.Starting || acct.phase == EnrollPhase.Pending) tab = Tab.Pcs.ordinal
+    // Al entrar por un enlace o un QR, lo que hay que ver (el código, los equipos)
+    // está en la primera pestaña: ir ahí esté donde esté la app.
+    LaunchedEffect(acct.phase) {
+        if (acct.phase == EnrollPhase.Working || acct.phase == EnrollPhase.Pending) { tab = Tab.Pcs.ordinal; logs = false }
     }
     if (term.visible) {
         TerminalScreen() // pantalla completa; "‹ PCs" o atrás vuelve a las pestañas
         return
     }
+    BackHandler(enabled = logs) { logs = false }
     Scaffold(
         bottomBar = {
             NavigationBar {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(
-                        selected = tab == t.ordinal,
-                        onClick = { tab = t.ordinal },
+                        selected = tab == t.ordinal && !logs,
+                        onClick = { tab = t.ordinal; logs = false },
                         icon = { Icon(t.icon, contentDescription = t.label) },
                         label = { Text(t.label) },
                     )
@@ -123,11 +126,10 @@ private fun App(settings: SettingsStore) {
         },
     ) { padding ->
         val mod = Modifier.padding(padding).fillMaxSize()
-        when (Tab.entries[tab]) {
-            Tab.Pcs -> PcsScreen(mod)
-            Tab.Tests -> TestsScreen(mod)
-            Tab.Logs -> LogsScreen(mod)
-            Tab.Settings -> SettingsScreen(settings, mod)
+        when {
+            logs -> LogsScreen(mod)
+            Tab.entries[tab] == Tab.Pcs -> if (acct.account == null) WelcomeScreen(mod) else PcsScreen(mod)
+            else -> SettingsScreen(settings, onLogs = { logs = true }, modifier = mod)
         }
     }
 }

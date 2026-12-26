@@ -24,6 +24,8 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/jmbustos1/remote-dev-access/core/account"
+	"github.com/jmbustos1/remote-dev-access/core/logx"
+	"github.com/jmbustos1/remote-dev-access/core/signaling"
 )
 
 // Modo "cuentas" de esta misma imagen: la API HTTP de core/account detrás de una
@@ -147,7 +149,7 @@ func serveHTTP(h http.Handler, originSecret string) func(context.Context, events
 }
 
 // cuentas arma el servicio con lo que dejó Terraform en el entorno.
-func cuentas(ctx context.Context, cfg aws.Config, store *dynamoStore, env func(string) string) (http.Handler, error) {
+func cuentas(ctx context.Context, cfg aws.Config, store *dynamoStore, p *poster, env func(string) string) (http.Handler, error) {
 	for _, k := range []string{"RDA_KMS_KEY", "RDA_BASE_URL", "RDA_SIGNALING_URL", "RDA_MAIL_FROM"} {
 		if env(k) == "" {
 			return nil, fmt.Errorf("falta %s", k)
@@ -162,6 +164,15 @@ func cuentas(ctx context.Context, cfg aws.Config, store *dynamoStore, env func(s
 		Mailer:       &sesMailer{client: sesv2.NewFromConfig(cfg), from: env("RDA_MAIL_FROM")},
 		BaseURL:      strings.TrimRight(env("RDA_BASE_URL"), "/"),
 		SignalingURL: env("RDA_SIGNALING_URL"),
+	}
+	// Al revocar o quitar un equipo se avisa a los demás de la cuenta por sus WebSocket
+	// (la API de conexiones de la señalización: misma URL, con https en vez de wss).
+	p.endpoint("https" + strings.TrimPrefix(env("RDA_SIGNALING_URL"), "wss"))
+	hub := &signaling.Hub{Store: store, Poster: p}
+	svc.OnRevoke = func(ctx context.Context, account, name, key string) {
+		if err := hub.NotifyRevoked(ctx, account, name, key); err != nil {
+			logx.For(logx.StageSignaling).Warn("no se pudo avisar la revocación", "equipo", name, "err", err)
+		}
 	}
 	return svc.Handler(), nil
 }

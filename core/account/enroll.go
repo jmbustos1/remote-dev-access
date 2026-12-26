@@ -76,7 +76,8 @@ func (s *Service) EnrollStart(ctx context.Context, name, kind, pubKey, ip, ticke
 		return EnrollCodes{}, fmt.Errorf("%w: kind debe ser pc o phone", ErrInvalid)
 	}
 	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
-	if err != nil || len(pubKey) > 1000 {
+	if _, isCert := k.(*ssh.Certificate); err != nil || isCert || len(pubKey) > 1000 {
+		// Tiene que ser una llave, no un certificado (firmar un certificado sobre otro falla).
 		return EnrollCodes{}, fmt.Errorf("%w: llave pública inválida", ErrInvalid)
 	}
 	pubKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
@@ -101,7 +102,7 @@ func (s *Service) EnrollStart(ctx context.Context, name, kind, pubKey, ip, ticke
 	exp := time.Now().Add(EnrollTTL).Unix()
 	if err := s.Store.PutEnrollment(ctx, Enrollment{
 		CodeHash: hashOf(codes.DeviceCode), UserCode: codes.UserCode, Name: name, Kind: kind,
-		PubKey: pubKey, State: StatePending, Expires: exp,
+		PubKey: pubKey, State: StatePending, Expires: exp, Owner: owner,
 	}); err != nil {
 		return EnrollCodes{}, err
 	}
@@ -136,9 +137,7 @@ func (s *Service) NewTicket(ctx context.Context, account string) (Ticket, error)
 		return Ticket{}, err
 	}
 	t := randomHex(16)
-	// Unos segundos de gracia: el QR se escanea al final de su minuto y el teléfono
-	// todavía tiene que abrir la app.
-	if err := s.Store.PutToken(ctx, tokTicket, hashOf(t), account, time.Now().Add(TicketTTL+20*time.Second).Unix()); err != nil {
+	if err := s.Store.PutToken(ctx, tokTicket, hashOf(t), account, time.Now().Add(TicketTTL+TicketGrace).Unix()); err != nil {
 		return Ticket{}, err
 	}
 	return Ticket{Ticket: t, URL: s.BaseURL + "/phone/?ticket=" + t, ExpiresIn: int(TicketTTL.Seconds())}, nil
@@ -205,6 +204,11 @@ func (s *Service) pending(ctx context.Context, account, userCode string) (Enroll
 	if err != nil || e.State != StatePending || time.Now().Unix() > e.Expires {
 		return Enrollment{}, fmt.Errorf("%w: ese código no existe o ya venció", ErrNotFound)
 	}
+	// Un pedido que vino del QR de una cuenta es de esa cuenta: para las demás no existe,
+	// aunque alguien alcance a ver su código en la pantalla.
+	if e.Owner != "" && e.Owner != account {
+		return Enrollment{}, fmt.Errorf("%w: ese código no existe o ya venció", ErrNotFound)
+	}
 	return e, nil
 }
 
@@ -219,23 +223,75 @@ func (s *Service) EnrollLookup(ctx context.Context, account, userCode string) (P
 }
 
 // EnrollApprove suma el equipo a la cuenta: firma su certificado y lo crea.
+//
+// La identidad de un equipo es su llave; el nombre es una etiqueta. Por eso una llave
+// aparece UNA sola vez en la cuenta: si ya estaba inscrita con otro nombre (el mismo
+// equipo que se inscribe de nuevo), esa entrada se reemplaza en vez de duplicarse. Así
+// quitar o revocar "un equipo" siempre abarca todo lo que esa llave puede hacer.
 func (s *Service) EnrollApprove(ctx context.Context, account, userCode string) (string, error) {
 	e, err := s.pending(ctx, account, userCode)
 	if err != nil {
 		return "", err
 	}
-	id := signaling.DeviceID(account, e.Name)
-	if old, err := s.Store.Device(ctx, id); err == nil && old.PubKey != e.PubKey {
-		return "", fmt.Errorf("%w: ya tienes un equipo llamado %q; quítalo del panel o inscribe este con otro nombre", ErrExists, e.Name)
+	devs, _, err := s.Store.AccountDevices(ctx, account)
+	if err != nil {
+		return "", err // sin poder leer la cuenta no se aprueba nada (podría pisar a otro equipo)
+	}
+	owner := map[string]string{} // nombre → llave
+	for _, d := range devs {
+		owner[d.Name] = d.PubKey
+	}
+	// Si el nombre ya está tomado por OTRA llave (p. ej. se reinstaló la app y el teléfono
+	// viejo sigue en la lista), este equipo entra como "nombre-2", "nombre-3"… El viejo no
+	// se toca: lo quita el dueño cuando quiera.
+	base := e.Name
+	for i := 2; ; i++ {
+		if key, taken := owner[e.Name]; !taken || key == e.PubKey {
+			break
+		}
+		if i > 50 {
+			return "", fmt.Errorf("%w: ya hay demasiados equipos llamados %q; quita alguno del panel", ErrExists, base)
+		}
+		suffix := fmt.Sprintf("-%d", i)
+		e.Name = strings.TrimRight(base[:min(len(base), 31-len(suffix))], "-") + suffix
 	}
 	cert, err := s.sign(e.PubKey, account, e.Name)
 	if err != nil {
 		return "", err
 	}
-	if err := s.Store.PutDevice(ctx, signaling.Device{
+	// Si el nombre estaba libre, se crea con condición: dos aprobaciones a la vez no se pisan.
+	_, same := owner[e.Name]
+	err = s.Store.PutDevice(ctx, signaling.Device{
 		Name: e.Name, Account: account, Kind: e.Kind, PubKey: e.PubKey, Created: time.Now().Unix(),
-	}, false); err != nil {
+	}, !same)
+	if errors.Is(err, signaling.ErrExists) {
+		return "", fmt.Errorf("%w: otro equipo tomó ese nombre en este instante: aprueba de nuevo", ErrExists)
+	}
+	if err != nil {
 		return "", err
+	}
+	// La misma llave con otro nombre: es este mismo equipo, renombrado. La entrada vieja
+	// sale DESPUÉS de crear la nueva: si algo falla a mitad, el equipo sigue en la lista
+	// (a lo más dos veces, y aprobar de nuevo lo ordena), nunca desaparece.
+	for _, d := range devs {
+		if d.PubKey == e.PubKey && d.Name != e.Name {
+			if err := s.Store.DropConnections(ctx, d.ID()); err != nil {
+				return "", err
+			}
+			if err := s.Store.DeleteDevice(ctx, d.ID()); err != nil {
+				return "", err
+			}
+		}
+	}
+	// El dueño aprueba esta llave ahora: si estaba revocada de antes (el mismo equipo que
+	// salió de la cuenta y vuelve), deja de estarlo, y los equipos vuelven a pedir la lista.
+	if fp := fingerprint(e.PubKey); fp != "" {
+		if err := s.Store.UnrevokeKey(ctx, account, fp); err != nil {
+			return "", err
+		}
+		if s.OnRevoke != nil {
+			s.OnRevoke(ctx, account, e.Name, "")
+		}
 	}
 	e.State, e.Account, e.Cert = StateApproved, account, cert
 	return e.Name, s.Store.PutEnrollment(ctx, e)
@@ -252,24 +308,51 @@ func (s *Service) EnrollDeny(ctx context.Context, account, userCode string) erro
 }
 
 // sign emite el certificado: "esta llave es el equipo <nombre> de la cuenta <cuenta>".
-// No vence solo: el dueño quita el acceso revocando el equipo (decisión del 2026-11-29).
+// Vale CertTTL y cada equipo lo renueva solo (RenewCert). No es un acceso que caduque
+// para el dueño (nadie vuelve a aprobar nada): es el tope para un equipo revocado.
 func (s *Service) sign(pubKey, account, name string) (string, error) {
 	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(pubKey))
 	if err != nil {
 		return "", err
 	}
+	now := time.Now()
 	cert := &ssh.Certificate{
 		Key:             k,
 		KeyId:           signaling.DeviceID(account, name),
 		CertType:        ssh.UserCert,
 		ValidPrincipals: []string{account},
-		ValidAfter:      uint64(time.Now().Add(-5 * time.Minute).Unix()),
-		ValidBefore:     ssh.CertTimeInfinity,
+		ValidAfter:      uint64(now.Add(-5 * time.Minute).Unix()),
+		ValidBefore:     uint64(now.Add(CertTTL).Unix()),
 	}
 	if err := cert.SignCert(rand.Reader, s.CA); err != nil {
 		return "", fmt.Errorf("firmar el certificado: %w", err)
 	}
 	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert))), nil
+}
+
+// RenewCert entrega un certificado nuevo a un equipo de la cuenta que sigue vigente.
+// Lo pide el propio equipo, firmando con su llave; uno revocado o quitado no puede.
+func (s *Service) RenewCert(ctx context.Context, account, name string) (string, error) {
+	d, err := s.own(ctx, account, name)
+	if err != nil {
+		return "", err
+	}
+	if d.Revoked {
+		return "", ErrForbidden
+	}
+	return s.sign(d.PubKey, account, name)
+}
+
+// RevokedKeys son las huellas de las llaves que la cuenta ya no acepta (equipos
+// revocados o quitados). Es la lista que manda: cada agente la pide al conectarse, cada
+// tanto, y cuando recibe un aviso.
+func (s *Service) RevokedKeys(ctx context.Context, account string) ([]string, error) {
+	out, err := s.Store.RevokedKeys(ctx, account)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func rfc3339(unix int64) string {
@@ -311,25 +394,89 @@ func (s *Service) own(ctx context.Context, account, name string) (signaling.Devi
 	return d, nil
 }
 
-// Revoke deja a un equipo fuera: no puede volver a la señalización, así que nadie de
-// la cuenta recibe pedidos suyos. Sigue en la lista, marcado.
+// sameKey son todas las entradas de la cuenta con la llave de d (normalmente solo d;
+// más de una solo en datos anteriores a que la llave fuera única). Dejar fuera "un
+// equipo" es dejar fuera su llave, se llame como se llame.
+func (s *Service) sameKey(ctx context.Context, d signaling.Device) ([]signaling.Device, error) {
+	devs, _, err := s.Store.AccountDevices(ctx, d.Account)
+	if err != nil {
+		return nil, err
+	}
+	out := []signaling.Device{d}
+	for _, o := range devs {
+		if o.PubKey == d.PubKey && o.Name != d.Name {
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
+// lockOut deja a un equipo fuera. El orden importa, y cada paso se puede repetir: si
+// uno falla, el equipo sigue en la lista (revocado) y basta con reintentar.
+//  1. Su llave queda revocada (los demás equipos la rechazan y cortan sus sesiones; el
+//     servicio deja de aceptar pedidos firmados con ella).
+//  2. Toda entrada con esa llave queda marcada: no puede volver a la señalización.
+//  3. Se cortan sus conexiones de señalización.
+//  4. Se avisa a las conexiones de la cuenta.
+func (s *Service) lockOut(ctx context.Context, d signaling.Device) ([]signaling.Device, error) {
+	all, err := s.sameKey(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	fp := fingerprint(d.PubKey)
+	if fp != "" {
+		// Hasta que venza el último certificado que pudo recibir, y un día de margen.
+		if err := s.Store.RevokeKey(ctx, d.Account, fp, time.Now().Add(CertTTL+24*time.Hour).Unix()); err != nil {
+			return nil, err
+		}
+	}
+	var first error
+	for _, o := range all {
+		o.Revoked = true
+		if err := s.Store.PutDevice(ctx, o, false); err != nil && first == nil {
+			first = err
+		}
+	}
+	// El aviso sale antes de cortar la conexión del revocado: así también le llega a él, y
+	// su agente cierra las terminales que otros tengan abiertas en ese equipo. Ya está
+	// marcado, así que no puede volver a conectarse. Aunque algo haya fallado, se avisa.
+	if s.OnRevoke != nil {
+		s.OnRevoke(ctx, d.Account, d.Name, fp)
+	}
+	for _, o := range all {
+		if err := s.Store.DropConnections(ctx, o.ID()); err != nil && first == nil {
+			first = err
+		}
+	}
+	return all, first
+}
+
+// Revoke deja a un equipo fuera: no puede volver a la señalización ni renovar su
+// certificado, y las sesiones que tenga abiertas se cortan. Sigue en la lista, marcado.
 func (s *Service) Revoke(ctx context.Context, account, name string) error {
 	d, err := s.own(ctx, account, name)
 	if err != nil {
 		return err
 	}
-	d.Revoked = true
-	if err := s.Store.PutDevice(ctx, d, false); err != nil {
-		return err
-	}
-	return s.Store.DropConnections(ctx, d.ID())
+	_, err = s.lockOut(ctx, d)
+	return err
 }
 
-// Remove borra un equipo de la cuenta.
+// Remove quita un equipo de la cuenta: lo deja fuera igual que Revoke y después lo
+// borra de la lista. Su llave sigue revocada mientras su certificado pueda valer.
 func (s *Service) Remove(ctx context.Context, account, name string) error {
 	d, err := s.own(ctx, account, name)
 	if err != nil {
 		return err
 	}
-	return s.Store.DeleteDevice(ctx, d.ID())
+	all, err := s.lockOut(ctx, d)
+	if err != nil {
+		return err // el equipo sigue en la lista: se puede reintentar
+	}
+	for _, o := range all {
+		if err := s.Store.DeleteDevice(ctx, o.ID()); err != nil {
+			return err
+		}
+	}
+	return nil
 }

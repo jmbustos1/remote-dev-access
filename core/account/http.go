@@ -68,14 +68,15 @@ func (s *Service) Handler() http.Handler {
 		return map[string]string{"message": "Te enviamos un correo para confirmar tu dirección."}, nil
 	})
 	post("/api/auth/verify", func(ctx context.Context, r *req) (any, error) {
-		var in struct{ Token string }
+		var in struct{ Token, Password string }
 		if err := r.json(&in); err != nil {
 			return nil, err
 		}
-		a, err := s.Verify(ctx, in.Token)
+		a, err := s.Verify(ctx, in.Token, in.Password)
 		if err != nil {
 			return nil, err
 		}
+		// Demostró la contraseña: queda con la sesión iniciada.
 		return r.login(ctx, a)
 	})
 	post("/api/auth/login", func(ctx context.Context, r *req) (any, error) {
@@ -215,6 +216,32 @@ func (s *Service) Handler() http.Handler {
 			return map[string]bool{"ok": true}, fn(ctx, a.ID, in.Name)
 		}
 	}
+	// El certificado lo renueva el propio equipo, firmando el pedido con su llave.
+	post("/api/devices/cert", func(ctx context.Context, r *req) (any, error) {
+		a, err := r.account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if r.device == "" {
+			return nil, ErrForbidden
+		}
+		cert, err := s.RenewCert(ctx, a.ID, r.device)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"cert": cert}, nil
+	})
+	get("/api/devices/revoked", func(ctx context.Context, r *req) (any, error) {
+		a, err := r.account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		keys, err := s.RevokedKeys(ctx, a.ID)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"revoked": keys}, nil
+	})
 	post("/api/devices/revoke", change(s.Revoke))
 	post("/api/devices/remove", change(s.Remove))
 	return mux
@@ -230,6 +257,8 @@ type req struct {
 	r    *http.Request
 	w    http.ResponseWriter
 	body []byte
+	// device: nombre del equipo que firmó el pedido ("" si vino con la cookie del panel).
+	device string
 }
 
 func (r *req) json(v any) error {
@@ -259,7 +288,7 @@ func (r *req) cookie(value string, maxAge int) {
 }
 
 func (r *req) login(ctx context.Context, a Account) (any, error) {
-	token, err := r.s.NewSession(ctx, a.ID)
+	token, err := r.s.NewSession(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -295,12 +324,27 @@ func (r *req) deviceAccount(ctx context.Context, cred string) (Account, error) {
 		return Account{}, errors.Join(ErrUnauthorize, errors.New("revisa la hora de este equipo"))
 	}
 	d, err := r.s.Store.Device(ctx, string(rawID))
-	if err != nil || d.Revoked || d.Account == "" {
-		return Account{}, ErrUnauthorize
+	if errors.Is(err, signaling.ErrNotFound) {
+		return Account{}, ErrGone
+	}
+	if err != nil {
+		return Account{}, err // fallo pasajero: no es lo mismo que "ya no eres de la cuenta"
+	}
+	if d.Revoked || d.Account == "" {
+		return Account{}, ErrGone
 	}
 	if signaling.VerifyKeySignature(d.PubKey, APIPayload(r.r.Method, r.r.URL.Path, ts, r.body), parts[2]) != nil {
 		return Account{}, ErrUnauthorize
 	}
+	// La llave manda: si la cuenta la revocó, no vale con ningún nombre.
+	revoked, err := r.s.Store.KeyRevoked(ctx, d.Account, fingerprint(d.PubKey))
+	if err != nil {
+		return Account{}, err
+	}
+	if revoked {
+		return Account{}, ErrGone
+	}
+	r.device = d.Name
 	return r.s.Store.Account(ctx, d.Account)
 }
 
@@ -340,6 +384,8 @@ func (s *Service) wrap(fn func(ctx context.Context, r *req) (any, error)) http.H
 			switch {
 			case errors.Is(err, ErrInvalid):
 				status = http.StatusBadRequest
+			case errors.Is(err, ErrGone):
+				status = http.StatusGone
 			case errors.Is(err, ErrUnauthorize):
 				status = http.StatusUnauthorized
 			case errors.Is(err, ErrForbidden), errors.Is(err, ErrUnverified):

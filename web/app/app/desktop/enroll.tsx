@@ -18,6 +18,15 @@ export default function Enroll({ suggested, onApproved, onContinue }: { suggeste
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const approvedOnce = useRef(false);
+  const [email, setEmail] = useState("");
+
+  // Aprobado: a qué cuenta entró este computador (pudo aprobarlo otra persona con el código).
+  useEffect(() => {
+    if (phase !== "approved") return;
+    let live = true;
+    api.localStatus().then((st) => { if (live) setEmail(st.account_email); }, () => {});
+    return () => { live = false; };
+  }, [phase]);
 
   const apply = useCallback((state: LocalEnrollState) => {
     setPhase(state === "idle" ? "form" : state);
@@ -88,7 +97,8 @@ export default function Enroll({ suggested, onApproved, onContinue }: { suggeste
         <svg className="result-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="22" fill="#f5f5f7" /><path d="M14 25l7 7 14-15" fill="none" stroke="#050506" strokeWidth="3" /></svg>
         <h1 id="enr-h" role="status">{t("enr.ok.h")}</h1>
         <p className="d-p">{t("enr.ok.p")}</p>
-        <button type="button" className="btn btn-primary btn-block" onClick={onContinue} autoFocus>{t("continue")}</button>
+        <dl className="facts"><div><dt>{t("desk.account")}</dt><dd className="clip" title={email}>{email || "…"}</dd></div></dl>
+        <button type="button" className="btn btn-primary btn-block" onClick={onContinue} autoFocus disabled={!email}>{t("continue")}</button>
       </section>
     );
   }

@@ -17,6 +17,7 @@ import (
 	"github.com/jmbustos1/remote-dev-access/core/logx"
 	"github.com/jmbustos1/remote-dev-access/core/punch"
 	"github.com/jmbustos1/remote-dev-access/core/rendezvous"
+	"github.com/jmbustos1/remote-dev-access/core/signaling"
 	"github.com/jmbustos1/remote-dev-access/core/sshserver"
 	"github.com/jmbustos1/remote-dev-access/core/tunnel"
 )
@@ -105,13 +106,30 @@ func (a *Agent) Start() error {
 	if _, err := sshserver.SetupTmux(a.dir); err != nil {
 		return err
 	}
+	revoked := device.LoadRevocations(a.dir)
 	srv := sshserver.New(sshserver.Config{
 		HostKey: signer,
+		Revoked: revoked.Has,
 		// Heredado: un archivo que no existe = ninguna llave suelta. Solo la cuenta.
 		AuthorizedKeysFile: a.dir + "/authorized_keys",
 		Trust:              func() (ssh.PublicKey, string) { return ca, cfg.Account },
 	})
 	ctx, cancel := context.WithCancel(context.Background())
+	// enforce corta lo abierto con una llave revocada; syncRevoked trae la lista de la
+	// cuenta (la que manda) y la aplica.
+	enforce := func() {
+		if n := srv.CloseRevoked(); n > 0 {
+			logx.For(logx.StageSSH).Warn("terminales cerradas: su equipo fue quitado de la cuenta", "conexiones", n)
+		}
+	}
+	syncRevoked := func() {
+		sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
+		defer scancel()
+		if err := revoked.Sync(sctx, &device.Client{API: cfg.API}, cfg, signer); errors.Is(err, device.ErrGone) {
+			logx.For(logx.StageSignaling).Error("la cuenta ya no reconoce a este equipo: nadie puede entrar y lo abierto se cierra")
+		}
+		enforce() // también si falló: lo que ya se sabe revocado se corta igual
+	}
 	sig := cfg.Signaling(signer, "")
 	sig.OnState = func(s string) {
 		a.mu.Lock()
@@ -122,10 +140,39 @@ func (a *Agent) Start() error {
 		switch {
 		case s == "connected":
 			a.signaling = SignalingConnected
+			go syncRevoked()
 		default:
 			a.signaling = SignalingConnecting
 		}
 	}
+	// Un aviso de la cuenta: cortar ya lo del equipo revocado y volver a pedir la lista.
+	sig.OnMessage = func(in signaling.Incoming) {
+		who, ok := revoked.Notice(in)
+		if !ok {
+			return
+		}
+		a.mu.Lock()
+		l := a.listener
+		a.mu.Unlock()
+		// Primero la terminal por SSH (el otro lado se entera al instante); el canal, después.
+		enforce()
+		if who != "" && l != nil {
+			time.AfterFunc(time.Second, func() { l.CloseFrom(who) })
+		}
+		go syncRevoked()
+	}
+	go func() { // por si se perdió un aviso: la lista de la cuenta, cada 10 min
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				syncRevoked()
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 	a.cancel, a.signaling = cancel, SignalingConnecting
 	a.listener = rendezvous.Listen(rendezvous.ListenerConfig{
 		Signaling: sig,

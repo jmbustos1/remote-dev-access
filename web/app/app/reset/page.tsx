@@ -22,7 +22,7 @@ function Reset() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (pw.length < 8) { setLocal("short"); return; }
+    if (pw.length < 8 || new TextEncoder().encode(pw).length > 72) { setLocal("short"); return; }
     if (pw !== pw2) { setLocal("match"); return; }
     setLocal(""); setBusy(true);
     try {

@@ -53,6 +53,9 @@ export class ApiError extends Error {
 /* ── Modo de prueba ── */
 export function isMock(): boolean {
   if (process.env.NEXT_PUBLIC_MOCK === "1") return true;
+  // Solo al desarrollar. En el sitio publicado, ?mock=1 no hace nada: mostraba equipos de
+  // mentira (y un "Revoke" que no revocaba) a quien llegara con un enlace armado.
+  if (process.env.NODE_ENV === "production") return false;
   if (typeof window === "undefined") return false;
   try {
     const q = new URLSearchParams(window.location.search).get("mock");
@@ -109,7 +112,8 @@ const post = <T,>(p: string, body?: unknown) => request<T>("POST", p, body);
 export const api = {
   // Cuenta
   register: (email: string, name: string, password: string) => post<{ message: string }>("/api/auth/register", { email, name, password }),
-  verify: (token: string) => post<{ account: Account }>("/api/auth/verify", { token }),
+  // Confirma el correo con el enlace Y la contraseña con que se pidió; deja la sesión iniciada.
+  verify: (token: string, password: string) => post<{ account: Account }>("/api/auth/verify", { token, password }),
   login: (email: string, password: string) => post<{ account: Account }>("/api/auth/login", { email, password }),
   logout: () => post<{ ok: true }>("/api/auth/logout"),
   forgotPassword: (email: string) => post<{ message: string }>("/api/auth/forgot-password", { email }),
@@ -118,7 +122,8 @@ export const api = {
 
   // Inscripción (lado del panel)
   enrollLookup: (code: string) => get<EnrollLookup>(`/api/enroll/lookup?code=${encodeURIComponent(code)}`),
-  enrollApprove: (code: string) => post<{ device: Device }>("/api/enroll/approve", { code }),
+  // device: el nombre con que quedó (puede ser "nombre-2" si el pedido ya estaba tomado).
+  enrollApprove: (code: string) => post<{ device: string }>("/api/enroll/approve", { code }),
   enrollDeny: (code: string) => post<{ ok: true }>("/api/enroll/deny", { code }),
   enrollTicket: () => post<EnrollTicket>("/api/enroll/ticket"),
   enrollTicketStatus: (ticket: string) => get<TicketStatus>(`/api/enroll/ticket?ticket=${encodeURIComponent(ticket)}`),

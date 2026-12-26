@@ -104,8 +104,9 @@ export default function PhoneEnroll({ onAdded, onDone }: { onAdded: () => void; 
     setBusy(what); setActionError(null);
     try {
       if (what === "approve") {
-        await api.enrollApprove(scan.code);
+        const res = await api.enrollApprove(scan.code);
         if (!alive.current) return;
+        if (res?.device) setScan({ ...scan, name: res.device }); // el nombre final
         go("approved");
         onAdded();
       } else {

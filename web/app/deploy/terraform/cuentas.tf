@@ -39,11 +39,22 @@ resource "aws_iam_role" "cuentas" {
   assume_role_policy = data.aws_iam_policy_document.asumir.json
 }
 
+# De la URL de la señalización (wss://<api>.execute-api.<región>.amazonaws.com/<etapa>) sale
+# la API a la que esta Lambda le pide avisar a los equipos conectados (revocaciones).
+locals {
+  senal = regex("^wss://(?P<api>[a-z0-9]+)\\.execute-api\\.(?P<region>[a-z0-9-]+)\\.amazonaws\\.com/(?P<etapa>[^/]+)", var.signaling_url)
+}
+
 data "aws_iam_policy_document" "cuentas" {
   statement {
     sid       = "Tabla"
     actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Scan"]
     resources = [data.aws_dynamodb_table.senalizacion.arn]
+  }
+  statement {
+    sid       = "AvisarAEquipos"
+    actions   = ["execute-api:ManageConnections"]
+    resources = ["arn:aws:execute-api:${local.senal.region}:${data.aws_caller_identity.current.account_id}:${local.senal.api}/${local.senal.etapa}/POST/@connections/*"]
   }
   statement {
     sid       = "Firmar"

@@ -129,6 +129,7 @@ function handle(s: Store, method: string, path: string, query: URLSearchParams, 
     case "POST /api/auth/verify": {
       const token = str(b, "token");
       if (!token || token === "expired" || token === "bad") throw bad(400, "enlace inválido o vencido");
+      if (str(b, "password") === "wrong") throw bad(401, "esa no es la contraseña de este enlace");
       setAuthed(s, true);
       return { account: ACCOUNT };
     }
@@ -162,7 +163,7 @@ function handle(s: Store, method: string, path: string, query: URLSearchParams, 
       p.state = "approved";
       const device: Device = { name: p.name, kind: p.kind, online: true, revoked: false, fingerprint: p.fingerprint, created_at: iso(0), last_seen: iso(0) };
       s.devices = [device, ...s.devices.filter((d) => d.name !== device.name)];
-      return { device };
+      return { device: device.name };
     }
     case "POST /api/enroll/deny": {
       needSession(s);

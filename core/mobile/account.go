@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"strings"
 	"time"
 
@@ -116,6 +117,34 @@ func LeaveAccount(api, accountID, device, privPEM string) error {
 		})
 }
 
+// CertNeedsRenewal dice si conviene pedir un certificado nuevo (al actual le queda
+// poco, venció o es de los antiguos sin vencimiento).
+func CertNeedsRenewal(cert string) bool {
+	k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(cert))
+	c, ok := k.(*ssh.Certificate)
+	if err != nil || !ok || c.ValidBefore == ssh.CertTimeInfinity {
+		return true
+	}
+	return time.Until(time.Unix(int64(c.ValidBefore), 0)) < account.CertTTL/2
+}
+
+// RenewCert pide un certificado nuevo para este teléfono, firmando con su llave. Un
+// teléfono quitado de la cuenta no puede: el servidor responde que no está autorizado.
+func RenewCert(api, accountID, device, privPEM string) (string, error) {
+	signer, err := ssh.ParsePrivateKey([]byte(privPEM))
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	var out struct{ Cert string }
+	err = apiCall(ctx, api, http.MethodPost, "/api/devices/cert", nil, &out,
+		func(r *http.Request, body []byte) error {
+			return account.SignRequest(r, signaling.DeviceID(accountID, device), signer, body)
+		})
+	return out.Cert, err
+}
+
 // StartSignalAccount conecta a la señalización como equipo de una cuenta: sin token,
 // firmando el reto del servidor con la llave del teléfono.
 func StartSignalAccount(url, accountID, device, privPEM string, l SignalListener) (*SignalClient, error) {
@@ -131,4 +160,61 @@ func StartSignalAccount(url, accountID, device, privPEM string, l SignalListener
 		},
 	})
 	return c, nil
+}
+
+// LoginAndEnroll inscribe este teléfono iniciando sesión aquí mismo: entra con correo
+// y contraseña, pide la inscripción, la aprueba con esa sesión y la cierra. La
+// contraseña solo viaja al servidor (por HTTPS) y no se guarda en el teléfono: lo
+// que queda es la llave del teléfono y su certificado.
+func LoginAndEnroll(api, email, password, name, publicKey string) (*Enrollment, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	jar, _ := cookiejar.New(nil)
+	hc := &http.Client{Timeout: 20 * time.Second, Jar: jar}
+	call := func(path string, in, out any) error {
+		body, _ := json.Marshal(in)
+		r, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(api, "/")+path, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		r.Header.Set("Content-Type", "application/json")
+		resp, err := hc.Do(r)
+		if err != nil {
+			return fmt.Errorf("no se pudo hablar con el servidor: %w", err)
+		}
+		defer resp.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode != http.StatusOK {
+			var e struct{ Error string }
+			if json.Unmarshal(data, &e) == nil && e.Error != "" {
+				return errors.New(e.Error)
+			}
+			return fmt.Errorf("el servidor respondió %d", resp.StatusCode)
+		}
+		if out != nil {
+			return json.Unmarshal(data, out)
+		}
+		return nil
+	}
+	if err := call("/api/auth/login", map[string]string{"email": email, "password": password}, nil); err != nil {
+		return nil, err
+	}
+	defer call("/api/auth/logout", nil, nil) // la sesión solo sirvió para aprobar este teléfono
+	var codes account.EnrollCodes
+	in := map[string]string{"name": name, "kind": signaling.KindPhone, "pubkey": publicKey}
+	if err := call("/api/enroll/start", in, &codes); err != nil {
+		return nil, err
+	}
+	if err := call("/api/enroll/approve", map[string]string{"code": codes.UserCode}, nil); err != nil {
+		return nil, err
+	}
+	var r account.EnrollResult
+	if err := call("/api/enroll/poll", map[string]string{"device_code": codes.DeviceCode}, &r); err != nil {
+		return nil, err
+	}
+	if r.State != account.StateApproved {
+		return nil, errors.New("el servidor no confirmó la inscripción: inténtalo de nuevo")
+	}
+	return &Enrollment{State: r.State, Account: r.Account, AccountEmail: r.AccountEmail, Device: r.Device,
+		Cert: r.Cert, CA: r.CA, SignalingURL: r.SignalingURL}, nil
 }

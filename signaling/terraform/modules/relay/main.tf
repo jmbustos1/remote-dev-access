@@ -186,6 +186,18 @@ data "aws_iam_policy_document" "lanzar" {
       values   = [aws_ecs_cluster.relay.arn]
     }
   }
+  # Para que la tarea herede las etiquetas de su definición (PropagateTags): así su gasto
+  # entra en la alerta de presupuesto.
+  statement {
+    sid       = "EtiquetarAlLanzar"
+    actions   = ["ecs:TagResource"]
+    resources = ["arn:aws:ecs:*:*:task/${aws_ecs_cluster.relay.name}/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ecs:CreateAction"
+      values   = ["RunTask"]
+    }
+  }
   statement {
     sid       = "PasarRoles"
     actions   = ["iam:PassRole"]

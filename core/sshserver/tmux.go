@@ -64,6 +64,12 @@ func cleanEnv(env []string) []string {
 		if strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=") {
 			continue
 		}
+		// La identidad con que corre el agente no se hereda a las terminales remotas: un
+		// `rda` lanzado ahí la usaría y le quitaría la conexión al propio agente.
+		if strings.HasPrefix(kv, "RDA_TOKEN=") || strings.HasPrefix(kv, "RDA_URL=") ||
+			strings.HasPrefix(kv, "RDA_DEVICE=") || strings.HasPrefix(kv, "RDA_PORT=") {
+			continue
+		}
 		out = append(out, kv)
 	}
 	return out
@@ -120,6 +126,11 @@ func SetupTmux(dir string) (string, error) {
 	if tmuxCmd("-L", TmuxSocket, "list-sessions").Run() == nil {
 		if out, err := tmuxCmd("-L", TmuxSocket, "source-file", path).CombinedOutput(); err != nil {
 			return version, fmt.Errorf("aplicando la configuración al tmux de rda: %v: %s", err, bytes.TrimSpace(out))
+		}
+		// Ese servidor guarda el entorno con que arrancó: si lo lanzó un agente antiguo,
+		// todavía tiene el token y se lo pasaría a cada terminal nueva.
+		for _, k := range []string{"RDA_TOKEN", "RDA_URL", "RDA_DEVICE", "RDA_PORT"} {
+			tmuxCmd("-L", TmuxSocket, "set-environment", "-g", "-u", k).Run()
 		}
 	}
 	return version, nil

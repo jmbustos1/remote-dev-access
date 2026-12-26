@@ -79,7 +79,13 @@ func cmdSSH(args []string) int {
 	knownPath := filepath.Join(rdaDir(), "known_hosts")
 	known := ""
 	if current != nil {
-		// Equipo de una cuenta: su llave, con el certificado que firmó la cuenta.
+		// Equipo de una cuenta: su llave, con el certificado que firmó la cuenta. El
+		// certificado dura poco y se renueva solo; si no hay cómo, se intenta con el que hay.
+		rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if err := (&device.Client{API: current.cfg.API}).Renew(rctx, current.cfg, current.signer, rdaDir()); err != nil {
+			fmt.Fprintln(os.Stderr, "aviso: no se pudo renovar el certificado de este equipo:", err)
+		}
+		rcancel()
 		priv, cert, me = []byte(current.pem), current.cfg.Cert, current.cfg.Device
 	} else {
 		var err error

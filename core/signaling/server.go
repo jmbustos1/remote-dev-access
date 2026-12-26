@@ -54,6 +54,17 @@ func (s *Server) Post(ctx context.Context, connID string, msg []byte) error {
 	return nil
 }
 
+// Close implementa Closer: corta el WebSocket de una conexión que el hub ya no reconoce.
+func (s *Server) Close(_ context.Context, connID string) error {
+	s.mu.Lock()
+	c := s.conns[connID]
+	s.mu.Unlock()
+	if c != nil {
+		c.Close(websocket.StatusPolicyViolation, "conexión no reconocida")
+	}
+	return nil
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log := logx.For(logx.StageSignaling)
 	device := r.Header.Get(HeaderDevice)

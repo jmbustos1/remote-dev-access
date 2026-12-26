@@ -13,7 +13,7 @@ import { ErrorNotice, KindMark, Notice, Spinner } from "@/components/ui";
 
 type Phase = "loading" | "ready" | "error" | "approved" | "denied";
 
-function Pending({ code, guard }: { code: string; guard: (e: unknown) => boolean }) {
+function Pending({ code, guard, email }: { code: string; guard: (e: unknown) => boolean; email: string }) {
   const { t } = useLang();
   const [phase, setPhase] = useState<Phase>("loading");
   const [dev, setDev] = useState<EnrollLookup | null>(null);
@@ -43,7 +43,11 @@ function Pending({ code, guard }: { code: string; guard: (e: unknown) => boolean
   const act = async (what: "approve" | "deny") => {
     setBusy(what); setActionError(null);
     try {
-      if (what === "approve") { await api.enrollApprove(code); setPhase("approved"); }
+      if (what === "approve") {
+        const res = await api.enrollApprove(code);
+        if (res?.device) setDev((d) => (d ? { ...d, name: res.device } : d)); // el nombre final
+        setPhase("approved");
+      }
       else { await api.enrollDeny(code); setPhase("denied"); }
     } catch (e) {
       if (!guard(e)) setActionError(e);
@@ -97,6 +101,7 @@ function Pending({ code, guard }: { code: string; guard: (e: unknown) => boolean
         <dl className="facts">
           <div><dt>{t("act.name")}</dt><dd className="fact-name"><KindMark kind={d.kind} />{d.name}</dd></div>
           <div><dt>{t("act.kind")}</dt><dd>{t(`kind.${d.kind}`)}</dd></div>
+          <div><dt>{t("act.account")}</dt><dd>{email}</dd></div>
           <div><dt>{t("act.fp")}</dt><dd><code className="wrap-any">{d.fingerprint}</code></dd></div>
         </dl>
         {expired
@@ -113,7 +118,7 @@ function Pending({ code, guard }: { code: string; guard: (e: unknown) => boolean
   );
 }
 
-function Activate({ guard }: { guard: (e: unknown) => boolean }) {
+function Activate({ guard, email }: { guard: (e: unknown) => boolean; email: string }) {
   const { t } = useLang();
   const code = formatCode(useSearchParams().get("code") ?? "");
   return (
@@ -125,7 +130,7 @@ function Activate({ guard }: { guard: (e: unknown) => boolean }) {
           <p className="lede">{t("act.sub")}</p>
         </div>
       </header>
-      {code ? <Pending key={code} code={code} guard={guard} /> : (
+      {code ? <Pending key={code} code={code} guard={guard} email={email} /> : (
         <div className="panel">
           <h2 className="panel-h">{t("act.enter.h")}</h2>
           <p className="panel-p">{t("act.enter.p")}</p>
@@ -141,7 +146,7 @@ export default function Page() {
   const session = useSession();
   return (
     <Shell account={session.account} error={session.error} retry={session.retry}>
-      <Suspense><Activate guard={session.guard} /></Suspense>
+      <Suspense><Activate guard={session.guard} email={session.account?.email ?? ""} /></Suspense>
     </Shell>
   );
 }

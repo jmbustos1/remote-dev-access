@@ -28,7 +28,6 @@ data class ConnectState(
     val peer: String = "",
     val rttMs: Long = 0,
     val error: String? = null,
-    val chat: List<ChatLine> = emptyList(),
 )
 
 /**
@@ -42,33 +41,35 @@ object ConnectController : SignalListener, PunchListener {
     private var client: SignalClient? = null
     private var session: PunchSession? = null
 
+    // Cada intento de conexión lleva un número. Si al terminar ya no es el vigente (la
+    // persona desconectó, eligió otro PC o salió de la cuenta), su resultado se descarta.
+    private val attempt = java.util.concurrent.atomic.AtomicInteger()
+
     private val _state = MutableStateFlow(ConnectState())
     val state: StateFlow<ConnectState> = _state
 
-    /** (Re)conecta con la señalización usando los ajustes guardados. */
-    fun configure(context: Context, s: AppSettings) {
+    /** Conecta si este proceso todavía no lo hizo (ver MainActivity.onCreate). */
+    fun ensureConfigured(context: Context) {
+        if (client == null) configure(context)
+    }
+
+    /** (Re)conecta con la señalización como equipo de la cuenta de este teléfono. */
+    fun configure(context: Context) {
         appContext = context.applicationContext
         client?.close()
         client = null
-        // Primero la cuenta (sin token, con la llave del teléfono); si no hay, lo heredado.
         val store = SettingsStore(appContext)
         val acct = store.loadAccount()
         val key = store.loadSshKey()
-        if (acct != null && key != null) {
-            _state.update { it.copy(configured = true, signal = "connecting", error = null, devices = emptyList()) }
-            LogStore.app("INFO", "conectando a la señalización", "cuenta=${acct.email} nombre=${acct.device}")
-            runCatching { Mobile.startSignalAccount(acct.signalingUrl, acct.account, acct.device, key, this) }
-                .onSuccess { client = it }
-                .onFailure { e -> _state.update { it.copy(signal = "disconnected: ${e.message}") } }
+        if (acct == null || key == null) {
+            _state.update { ConnectState() }
             return
         }
-        if (s.signalingUrl.isBlank() || s.deviceName.isBlank() || s.deviceToken.isBlank()) {
-            _state.update { it.copy(configured = false, signal = "sin configurar", devices = emptyList()) }
-            return
-        }
-        _state.update { it.copy(configured = true, signal = "connecting", error = null) }
-        LogStore.app("INFO", "conectando a la señalización", "url=${s.signalingUrl} nombre=${s.deviceName}")
-        client = Mobile.startSignal(s.signalingUrl, s.deviceName, s.deviceToken, this)
+        _state.update { it.copy(configured = true, signal = "connecting", error = null, devices = emptyList()) }
+        LogStore.app("INFO", "conectando a la señalización", "cuenta=${acct.email} nombre=${acct.device}")
+        runCatching { Mobile.startSignalAccount(acct.signalingUrl, acct.account, acct.device, key, this) }
+            .onSuccess { client = it }
+            .onFailure { e -> _state.update { it.copy(signal = "disconnected: ${e.message}") } }
     }
 
     fun refresh() = client?.refreshDevices()
@@ -80,16 +81,26 @@ object ConnectController : SignalListener, PunchListener {
         val c = client ?: return
         if (_state.value.phase == SessionPhase.Connecting) return
         TerminalController.close() // la terminal vieja usaba la sesión anterior
-        session?.close()
-        _state.update { it.copy(pc = pc, phase = SessionPhase.Connecting, error = null, chat = emptyList(), peer = "") }
+        val old = session
+        session = null
+        _state.update { it.copy(pc = pc, phase = SessionPhase.Connecting, error = null, peer = "") }
         SessionService.start(appContext, pc) // red y CPU aseguradas desde el primer paquete
+        val mine = attempt.incrementAndGet()
         scope.launch {
+            // Cerrar la sesión anterior puede tardar varios segundos (espera al canal que se
+            // esté abriendo): nunca en el hilo de la pantalla.
+            runCatching { old?.close() }
             runCatching { c.connect(pc, this@ConnectController) }
                 .onSuccess { s ->
+                    if (attempt.get() != mine) { // cancelado mientras conectaba
+                        runCatching { s.close() }
+                        return@launch
+                    }
                     session = s
                     LogStore.app("INFO", "sesión con $pc lista")
                 }
                 .onFailure { e ->
+                    if (attempt.get() != mine) return@launch
                     LogStore.app("ERROR", "no se pudo conectar con $pc", "err=${e.message}")
                     _state.update { it.copy(phase = SessionPhase.None, error = e.message) }
                     SessionService.stop(appContext)
@@ -97,19 +108,13 @@ object ConnectController : SignalListener, PunchListener {
         }
     }
 
-    fun send(text: String) {
-        val s = session ?: return
-        scope.launch {
-            runCatching { s.send(text) }
-                .onSuccess { _state.update { it.copy(chat = it.chat + ChatLine(true, text)) } }
-                .onFailure { e -> _state.update { it.copy(error = e.message) } }
-        }
-    }
-
     fun disconnect() {
+        attempt.incrementAndGet() // un intento en curso queda sin efecto...
+        runCatching { client?.cancel() } // ...y se detiene: si siguiera, cortaría la sesión siguiente
         TerminalController.close()
-        session?.close()
+        val old = session
         session = null
+        scope.launch { runCatching { old?.close() } } // puede tardar: fuera del hilo de la pantalla
         _state.update { it.copy(phase = SessionPhase.None, peer = "", rttMs = 0) }
         if (::appContext.isInitialized) SessionService.stop(appContext)
         LogStore.app("INFO", "sesión cerrada por el usuario")
@@ -134,11 +139,21 @@ object ConnectController : SignalListener, PunchListener {
     // --- PunchListener (hilos de Go) ---
 
     override fun onPunchEvent(kind: String, addr: String, rttMs: Long, text: String) {
+        if (_state.value.phase == SessionPhase.None) return // llegó tarde: ya se desconectó
+        if (kind == "closed") {
+            // La sesión se cerró sin que la app lo pidiera (p. ej. quitaron ese PC de la cuenta).
+            LogStore.app("WARN", "sesión terminada", text)
+            attempt.incrementAndGet()
+            TerminalController.close()
+            session = null
+            _state.update { it.copy(phase = SessionPhase.None, peer = "", rttMs = 0, error = text) }
+            SessionService.stop(appContext)
+            return
+        }
         _state.update {
             when (kind) {
                 "connected" -> it.copy(phase = SessionPhase.Connected, peer = addr, rttMs = rttMs, error = null)
                 "rtt" -> it.copy(rttMs = rttMs)
-                "message" -> it.copy(chat = it.chat + ChatLine(false, text))
                 "lost" -> it.copy(phase = SessionPhase.Lost)
                 else -> it
             }

@@ -2,6 +2,7 @@ package account
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,7 @@ type MemStore struct {
 	tokens   map[string]memToken
 	enrolls  map[string]Enrollment
 	hits     map[string][]time.Time
+	revoked  map[string]int64 // "cuenta|huella" → vence
 }
 
 type memToken struct {
@@ -28,7 +30,7 @@ type memToken struct {
 
 func NewMemStore(devices *signaling.MemStore) *MemStore {
 	return &MemStore{MemStore: devices, accounts: map[string]Account{}, byEmail: map[string]string{},
-		tokens: map[string]memToken{}, enrolls: map[string]Enrollment{}, hits: map[string][]time.Time{}}
+		tokens: map[string]memToken{}, enrolls: map[string]Enrollment{}, hits: map[string][]time.Time{}, revoked: map[string]int64{}}
 }
 
 func (m *MemStore) CreateAccount(_ context.Context, a Account) error {
@@ -135,4 +137,37 @@ func (m *MemStore) Hit(_ context.Context, key string, window time.Duration) (int
 	}
 	m.hits[key] = append(keep, now)
 	return len(m.hits[key]), nil
+}
+
+func (m *MemStore) RevokeKey(_ context.Context, account, fingerprint string, exp int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.revoked[account+"|"+fingerprint] = exp
+	return nil
+}
+
+func (m *MemStore) UnrevokeKey(_ context.Context, account, fingerprint string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.revoked, account+"|"+fingerprint)
+	return nil
+}
+
+func (m *MemStore) KeyRevoked(_ context.Context, account, fingerprint string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	exp, ok := m.revoked[account+"|"+fingerprint]
+	return ok && time.Now().Unix() <= exp, nil
+}
+
+func (m *MemStore) RevokedKeys(_ context.Context, account string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []string{}
+	for k, exp := range m.revoked {
+		if a, fp, _ := strings.Cut(k, "|"); a == account && time.Now().Unix() <= exp {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
 }

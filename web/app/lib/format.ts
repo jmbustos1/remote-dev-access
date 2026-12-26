@@ -48,10 +48,29 @@ export function formatCode(raw: string): string {
 }
 export const codeOk = (code: string) => /^[A-Z0-9]{3}-[A-Z0-9]{3}$/.test(code);
 
-/** Solo rutas internas: evita que ?next= mande a otro sitio. */
+/**
+ * Solo rutas internas: evita que ?next= mande a otro sitio.
+ *
+ * Mirar el texto no basta: el navegador descarta tabulaciones y saltos de línea, y al
+ * resolver "/./" o "/../" puede quedar una ruta que empieza con "//", que para el
+ * navegador es OTRO sitio. Por eso se resuelve como lo hará el navegador, se exige el
+ * mismo origen, y el resultado se vuelve a comprobar: tiene que ser una ruta con una
+ * sola barra al inicio, sin barras invertidas, y que resuelta de nuevo siga en casa.
+ */
 export function safeNext(next: string | null): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.includes("\\")) return "/";
-  return next;
+  if (!next || typeof window === "undefined") return "/";
+  const origin = window.location.origin;
+  try {
+    const u = new URL(next, origin);
+    if (u.origin !== origin) return "/";
+    const out = u.pathname + u.search + u.hash;
+    if (!/^\/(?![\/\\])/.test(out) || out.includes("\\")) return "/";
+    const again = new URL(out, origin);
+    if (again.origin !== origin || again.pathname + again.search + again.hash !== out) return "/";
+    return out;
+  } catch {
+    return "/";
+  }
 }
 
 /** Texto para un error: por estado HTTP, con excepciones por pantalla. */

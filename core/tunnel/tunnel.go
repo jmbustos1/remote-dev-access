@@ -121,6 +121,9 @@ func Dial(ctx context.Context, s *punch.Session) (*Conn, error) {
 		NextProtos:         []string{alpn},
 	}, quicConfig())
 	if err != nil {
+		// Sin esto el transporte fallido seguía leyendo del socket de la sesión y le
+		// quitaba paquetes al intento siguiente (cada fallo lo hacía más lento).
+		tr.Close()
 		return nil, err
 	}
 	log.Info("canal QUIC establecido", "rtt", c.ConnectionStats().SmoothedRTT)

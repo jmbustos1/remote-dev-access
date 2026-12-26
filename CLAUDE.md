@@ -33,6 +33,10 @@ sin SSH del sistema (el Mac no tiene "Inicio de sesión remoto" activado).
 | ThinkPad (`tecob-ThinkPad-…`) | `~/.config/rda/pc-casa-cli.agent.env` | `bin/rda` del repo | `macbook` |
 | Mac (`MacBook-Pro-de-Jose…`) | `~/.config/rda/macbook-cli.agent.env` | `~/rda/rda` | `pc-casa` |
 
+Esta tabla es para los equipos que siguen con token (heredados). En un equipo inscrito en una cuenta
+(`~/.config/rda/account.json`), `rda ssh <equipo>` funciona sin cargar nada, y un token en el
+entorno se ignora salvo que se pase `-token` a mano.
+
 Nunca usar `~/.config/rda/agent.env` como cliente: es la identidad del agente de ese PC, y la
 señalización solo guarda una conexión por dispositivo (le quitarías los mensajes al agente).
 

@@ -108,6 +108,18 @@ func (m *MemStore) ConnectionOf(_ context.Context, addr string) (string, error) 
 	return c, nil
 }
 
+func (m *MemStore) AccountConns(_ context.Context, account string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for id, c := range m.conns {
+		if c.Account == account && !c.Pending {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 // ── Lo que sigue lo usa el servicio de cuentas (core/account) en local y en tests ──
 
 // PutDevice crea o reemplaza un dispositivo. Con ifNew, falla si ya existe.

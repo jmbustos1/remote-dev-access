@@ -9,7 +9,7 @@ Cómo usar la solución una vez instalada. Para instalarla en un PC nuevo, ver
 |---|---|---|---|---|
 | ThinkPad | Ubuntu (GNOME) | `pc-casa` → `~/.config/rda/agent.env` | `pc-casa-cli` → `~/.config/rda/pc-casa-cli.agent.env` | `bin/` del repo |
 | MacBook Pro M4 | macOS | `macbook` → `~/.config/rda/agent.env` | `macbook-cli` → `~/.config/rda/macbook-cli.agent.env` | `~/rda/` |
-| Celular (Redmi 9) | Android | — | `celular` (Ajustes de la app) | APK |
+| Celular (Redmi 9) | Android | — | el teléfono, en la cuenta (inicia sesión en la app) | APK |
 
 El repo está en `~/Documents/personal_projects/remote-dev-access` en los dos PCs.
 
@@ -23,12 +23,18 @@ El repo está en `~/Documents/personal_projects/remote-dev-access` en los dos PC
 
 ThinkPad:
 ```bash
-cd ~/Documents/personal_projects/remote-dev-access && set -a; . ~/.config/rda/agent.env; set +a; ./bin/rda-agent
+cd ~/Documents/personal_projects/remote-dev-access && ./bin/rda-agent
 ```
 Mac:
 ```bash
-cd ~/rda && set -a; . ~/.config/rda/agent.env; set +a; ./rda-agent
+cd ~/rda && ./rda-agent
 ```
+El agente decide solo con qué identidad entra, en este orden: `-token` escrito a mano (heredado, a
+propósito) → la cuenta del equipo (`rda login`) → el token de `~/.config/rda/agent.env` (heredado).
+Ya no hace falta `set -a; . agent.env; set +a`; y si el PC está en una cuenta y además hay un token
+en el entorno, se ignora el token y lo avisa. La línea `rda-agent iniciando` dice `cuenta=…` cuando
+entró con la cuenta: un PC de una cuenta y uno con token **no se ven entre sí**.
+
 - `-v` agrega logs detallados (PING/PONG, candidatos), útiles para diagnosticar.
 - Se apaga con Ctrl+C. No arranca solo al prender el PC (a propósito: no hay systemd ni launchd).
 - Para revisar si está corriendo: `pgrep -af rda-agent` (Linux) o `pgrep -fl rda-agent` (Mac). Por el
@@ -155,7 +161,10 @@ make apk             # APK firmada en bin/rda-<versión>.apk
   SSH del celular, y hay que volver a configurarlos y autorizar la llave en cada PC.
 - Probar la APK en el emulador antes de pasarla: skill `probar-apk` (`scripts/emu-test.sh`).
 
-## 7. Dispositivos y llaves
+## 7. Dispositivos y llaves (equipos heredados, con token)
+
+Esta sección es para los equipos que todavía no están en una cuenta. Con cuenta, nada de esto
+hace falta: ver §10.
 
 | Tarea | Comando |
 |---|---|
@@ -166,7 +175,9 @@ make apk             # APK firmada en bin/rda-<versión>.apk
 | Ver los dispositivos registrados | `aws dynamodb scan --table-name remote-dev-access-signaling --projection-expression pk` |
 | Medir la red (¿conectará directo?) | `rda natlab -anon` |
 
-Si se pierde el celular: borrar su línea de `authorized_keys` en cada PC y rotar su token.
+**Si se pierde un equipo (celular o PC):** en el panel, "Revoke" sobre ese equipo (o `rda revoke
+<equipo>` desde otro de la cuenta). Corta sus terminales abiertas y no puede volver a entrar. Si
+además era un equipo heredado: borrar su línea de `authorized_keys` en cada PC y rotar su token.
 
 ## 8. Problemas frecuentes
 
@@ -198,10 +209,12 @@ Las dos puntas necesitan una versión con relay (agente y cliente). Un agente an
 
 ## 10. Cuentas: inscribir equipos sin token (fase 8, en prueba)
 
-Código hecho y probado en local; **todavía no está desplegado en AWS** (ver PLAN.md, fase 8).
+Desplegado en AWS (panel en `app.netspider.aetern.dev`; estado en PLAN.md, fase 8).
 Convive con lo heredado: un equipo con `agent.env` y token sigue funcionando igual, pero los
 equipos de una cuenta y los heredados no se ven entre sí. La APK aún es heredada: **no migrar
-los PCs que usas desde el celular** hasta instalar una APK que sepa de cuentas (desde la del 2026-12-25).
+los PCs que usas desde el celular** antes de instalar la APK con cuentas. Desde esa APK el teléfono
+ya no usa token: solo ve los equipos de su cuenta, así que cada PC se inscribe con `rda login`.
+La app anterior (pestaña de pruebas, token) quedó en la rama `hito/cuentas-y-qr`.
 
 | Quiero… | Comando |
 |---|---|
@@ -213,16 +226,35 @@ los PCs que usas desde el celular** hasta instalar una APK que sepa de cuentas (
 | Quitar este equipo de la cuenta | `rda logout` |
 | Recibir conexiones | `rda-agent` (sin variables: usa la cuenta; si no hay, `~/.config/rda/agent.env`) |
 | App de escritorio (interruptor + estado) | `make app && bin/netspider` |
-| Agregar el teléfono | En la app, pestaña PCs → "Agregar este teléfono" (se aprueba en el navegador). O en el panel: "Add device" → teléfono, y escanear el QR con la cámara |
+| Agregar el teléfono | En la app: iniciar sesión con correo y contraseña, o "Escanear el QR del panel" (panel → "Add device" → teléfono) |
 | Terminal en otro equipo de la cuenta | `rda ssh <equipo>` (funciona aunque el agente de este PC esté corriendo) |
 
 - En el servidor local los correos (verificación, recuperar contraseña) se imprimen en su terminal.
 - Qué guarda un equipo inscrito: `~/.config/rda/account.json` (nada secreto) y su llave,
   `~/.config/rda/host_ed25519`, que no sale del equipo.
 - Varias identidades en una máquina (pruebas): `RDA_HOME=/otra/carpeta rda login …`.
-- Desplegar: `make deploy-signaling` (la Lambda nueva sigue aceptando tokens),
-  `web/app/deploy/deploy.sh infra` y `web/app/deploy/deploy.sh sitio`. SES está en modo de
-  prueba: solo llega correo a direcciones verificadas hasta pedir el acceso de producción.
+- Desplegar, en este orden: `make deploy-signaling` (sube la imagen y actualiza la Lambda de
+  señalización), **`web/app/deploy/deploy.sh codigo`** (la Lambda de cuentas usa la misma imagen
+  pero no se actualiza sola), `web/app/deploy/deploy.sh infra` si cambió el Terraform, y
+  `web/app/deploy/deploy.sh sitio` para el panel.
+- Revocar o quitar un equipo: cada agente conectado recibe el aviso y cierra al instante las
+  terminales de ese equipo. Un PC que en ese momento estaba sin señalización lo hace al
+  reconectar, o a más tardar en 10 minutos (cada agente vuelve a pedir la lista de llaves
+  revocadas). Además, el certificado de un equipo vale 48 h y se renueva solo: uno revocado no
+  puede renovarlo.
+- Un PC revocado o quitado se cierra solo: su agente corta las terminales abiertas en él y no
+  acepta nuevas (en el log: "la cuenta ya no reconoce a este PC"). Para volver: `rda login` y
+  reiniciar el agente.
+- La identidad de un equipo es su llave: inscribirlo otra vez con otro nombre (`rda login -force
+  -name …`) lo renombra, no lo duplica. Revocar o quitar actúa sobre la llave.
+- Tras agregar un PC con la app de escritorio, el acceso remoto queda **apagado**: la ventana
+  muestra a qué cuenta entró y lo enciendes tú. (Con `rda login`, el agente lo levantas tú.)
+- Un equipo que sale de la cuenta y vuelve a entrar funciona de inmediato: al aprobarlo de nuevo,
+  su llave deja de estar revocada. El teléfono, al salir, descarta su llave y crea otra al volver.
+- Cambiar la contraseña cierra todas las sesiones del panel, pero **no quita equipos**: si alguien
+  más entró a la cuenta, revisar la lista de equipos y revocar los que no sean tuyos.
+- Verificar el correo pide la contraseña del registro (el enlace solo no basta). Si a alguien no
+  le llega el correo: "Olvidé mi contraseña" también confirma el correo.
 
 ### Administración y seguridad de la API de cuentas
 

@@ -8,11 +8,16 @@ las credenciales de AWS ya puede hacer todo esto. Este script solo junta los com
   scripts/admin.py logs cuentas|senal [30m] logs completos de una
   scripts/admin.py cuentas                  cuentas: correo, verificada, equipos
   scripts/admin.py equipos <correo>         equipos de una cuenta
-  scripts/admin.py verificar <correo>       marca el correo como verificado (si el correo no llegó)
   scripts/admin.py desbloquear <correo>     borra los contadores de intentos de ese correo
   scripts/admin.py cerrar-sesiones <correo> cierra todas sus sesiones del panel
-  scripts/admin.py revocar <correo> <equipo>
+  scripts/admin.py revocar <correo> <equipo>  lo deja fuera; los demás equipos lo aplican al
+                                            pedir su lista (al reconectar o en ≤10 min). Para
+                                            cortar al instante, revocar desde el panel.
   scripts/admin.py borrar-cuenta <correo>   borra la cuenta, sus equipos y sus sesiones (pregunta antes)
+
+Si a alguien no le llega el correo de verificación: que use "Olvidé mi contraseña" (ese
+enlace también confirma el correo). No hay comando para verificar a mano a propósito: la
+cuenta quedaría con la contraseña de quien la registró primero, que puede no ser su dueño.
 
 La tabla sale de signaling/terraform (o de la variable RDA_TABLA).
 """
@@ -92,6 +97,26 @@ def equipos_de(cid):
     return scan("dev#" + cid + "/")
 
 
+def de_cuenta(valor, cid):
+    """¿Ese token es de la cuenta? Sesiones y enlaces de recuperación guardan
+    "<cuenta>|<época>" (antes, solo "<cuenta>"); los de verificación, un JSON con "id"."""
+    valor = str(valor)
+    if valor.startswith("{"):
+        try:
+            return json.loads(valor).get("id") == cid
+        except ValueError:
+            return False
+    return valor.split("|", 1)[0] == cid
+
+
+def huella(pubkey):
+    """Huella SHA256 de una llave pública en formato OpenSSH (la que usa el resto del sistema)."""
+    import base64
+    import hashlib
+    blob = base64.b64decode(pubkey.split()[1])
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+
+
 def fecha(unix):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(unix)) if unix else "—"
 
@@ -133,9 +158,6 @@ def main(argv):
         for d in equipos_de(cid):
             estado = "REVOCADO" if d.get("revoked") else ("en línea" if d.get("conn") else "desconectado")
             print(f"{d['pk'].split('/', 1)[1]:26} {d.get('kind', ''):6} {estado:13} agregado {fecha(d.get('created'))}   visto {fecha(d.get('last_seen'))}")
-    elif cmd == "verificar" and resto:
-        update("acct#" + cuenta(resto[0]), "SET verified = :t", {":t": {"BOOL": True}})
-        print("✓ correo marcado como verificado")
     elif cmd == "desbloquear" and resto:
         correo = resto[0].strip().lower()
         n = 0
@@ -146,21 +168,28 @@ def main(argv):
         print(f"✓ {n} contadores borrados")
     elif cmd == "cerrar-sesiones" and resto:
         cid = cuenta(resto[0])
-        ses = [s for s in scan("tok#session#") if s.get("value") == cid]
+        ses = [s for s in scan("tok#session#") if de_cuenta(s.get("value", ""), cid)]
         for s in ses:
             borrar(s["pk"])
         print(f"✓ {len(ses)} sesiones cerradas")
     elif cmd == "revocar" and len(resto) == 2:
         cid = cuenta(resto[0])
         pk = f"dev#{cid}/{resto[1]}"
-        if not get(pk):
+        dev = get(pk)
+        if not dev:
             sys.exit("esa cuenta no tiene un equipo con ese nombre")
+        # Igual que el servicio: primero la llave (lo que consultan los demás equipos),
+        # después la marca del equipo y sus conexiones.
+        vence = int(time.time()) + 72 * 3600  # vida de un certificado (48 h) + un día
+        aws("dynamodb", "put-item", "--table-name", T, "--item", json.dumps({
+            "pk": {"S": f"rev#{cid}#{huella(dev['pubkey'])}"}, "vence": {"N": str(vence)}, "expira": {"N": str(vence)}}), salida=False)
         aws("dynamodb", "update-item", "--table-name", T, "--key", json.dumps({"pk": {"S": pk}}),
             "--update-expression", "SET revoked = :t REMOVE conn", "--expression-attribute-values", json.dumps({":t": {"BOOL": True}}), salida=False)
         for c in scan("conn#"):
             if c.get("device") == f"{cid}/{resto[1]}":
                 borrar(c["pk"])
-        print("✓ revocado: no puede volver a conectarse")
+        print("✓ revocado: no puede volver a conectarse. Los demás equipos cortan sus terminales al pedir "
+              "la lista (al reconectar o en ≤10 min); para cortar al instante, revocar desde el panel.")
     elif cmd == "borrar-cuenta" and resto:
         correo = resto[0].strip().lower()
         cid = cuenta(correo)
@@ -173,8 +202,10 @@ def main(argv):
             if c.get("account") == cid:
                 borrar(c["pk"])
         for s in scan("tok#"):
-            if s.get("value") == cid:
+            if de_cuenta(s.get("value", ""), cid):
                 borrar(s["pk"])
+        for r in scan(f"rev#{cid}#"):
+            borrar(r["pk"])
         borrar("acct#" + cid)
         borrar("email#" + correo)
         print("✓ cuenta borrada")

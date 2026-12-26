@@ -13,8 +13,10 @@ resource "aws_budgets_budget" "this" {
   time_unit    = "MONTHLY"
 
   cost_filter {
-    name   = "TagKeyValue"
-    values = ["user:Pipeline$${var.pipeline}"]
+    name = "TagKeyValue"
+    # El formato es "user:<clave>$<valor>". OJO: en una cadena, "$${" es un "${" literal
+    # (no interpola): por eso se arma con format, que no se presta a ese error.
+    values = [format("user:Pipeline$%s", var.pipeline)]
   }
 
   # 80 % avisa a tiempo; 100 % avisa cuando ya pasó. Sirven para cosas distintas.

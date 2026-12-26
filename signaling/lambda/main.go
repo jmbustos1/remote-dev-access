@@ -41,6 +41,22 @@ func (p *poster) init(domain, stage string) {
 	})
 }
 
+// endpoint fija la API de conexiones sin esperar un evento (modo cuentas: no recibe
+// eventos de WebSocket, pero sí necesita avisarles a los equipos conectados).
+func (p *poster) endpoint(url string) {
+	p.once.Do(func() {
+		p.client = apigatewaymanagementapi.NewFromConfig(p.cfg, func(o *apigatewaymanagementapi.Options) {
+			o.BaseEndpoint = aws.String(url)
+		})
+	})
+}
+
+// Close implementa signaling.Closer: corta el WebSocket en API Gateway.
+func (p *poster) Close(ctx context.Context, connID string) error {
+	_, err := p.client.DeleteConnection(ctx, &apigatewaymanagementapi.DeleteConnectionInput{ConnectionId: aws.String(connID)})
+	return err
+}
+
 func (p *poster) Post(ctx context.Context, connID string, msg []byte) error {
 	_, err := p.client.PostToConnection(ctx, &apigatewaymanagementapi.PostToConnectionInput{
 		ConnectionId: aws.String(connID),
@@ -78,7 +94,7 @@ func main() {
 	// La misma imagen sirve dos funciones: la señalización (WebSocket) y, con
 	// RDA_MODO=cuentas, la API de cuentas (HTTP). Ver cuentas.go.
 	if os.Getenv("RDA_MODO") == "cuentas" {
-		h, err := cuentas(context.Background(), cfg, store, os.Getenv)
+		h, err := cuentas(context.Background(), cfg, store, p, os.Getenv)
 		if err != nil {
 			slog.Error("API de cuentas", "err", err)
 			os.Exit(1)

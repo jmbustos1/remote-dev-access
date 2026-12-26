@@ -118,9 +118,12 @@ func main() {
 	host := ln.Addr().String()
 	url := "http://" + host + "/desktop/#t=" + a.token
 	go http.Serve(ln, a.routes(host))
-	fmt.Printf("NetSpider %s\n  ventana: %s\n  (Ctrl+C para salir: apaga el acceso remoto a este equipo)\n", version, url)
-	if !*noWindow {
-		openWindow(url)
+	fmt.Printf("NetSpider %s\n  (Ctrl+C para salir: apaga el acceso remoto a este equipo)\n", version)
+	if *noWindow {
+		// Solo aquí se muestra la dirección con su clave: quien la tenga maneja la app.
+		fmt.Printf("  ventana: %s\n", url)
+	} else if err := openWindow(a.dir, url); err != nil {
+		fmt.Fprintln(os.Stderr, "no se pudo abrir la ventana:", err, "\n  (corre con -no-window para ver su dirección)")
 	}
 
 	sig := make(chan os.Signal, 1)
@@ -223,6 +226,9 @@ func (a *app) startEnroll(name string) (any, error) {
 	if _, err := device.Load(a.dir); err == nil {
 		return nil, errors.New("este equipo ya está en una cuenta")
 	}
+	// Si el agente seguía encendido con una inscripción que ya no está (un `rda logout`
+	// hecho por fuera), se apaga: no debe seguir atendiendo con la cuenta anterior.
+	a.agent.Stop()
 	if name == "" {
 		name, _ = os.Hostname()
 	}
@@ -262,8 +268,10 @@ func (a *app) startEnroll(name string) (any, error) {
 			if err := cfg.Save(a.dir); err != nil {
 				state = "expired"
 			} else {
-				a.savePrefs(prefs{Access: true})
-				a.agent.Start()
+				// El acceso remoto NO se enciende solo: la ventana muestra a qué cuenta
+				// entró este equipo y lo enciende la persona. Si otra cuenta aprobó el
+				// pedido (alguien vio el código), eso se ve antes de que pueda entrar nadie.
+				a.savePrefs(prefs{Access: false})
 				a.refreshPeers()
 			}
 		}
@@ -337,10 +345,35 @@ func openBrowser(url string) {
 	}
 }
 
-// openWindow abre la interfaz como ventana propia (sin barra de direcciones) si hay
-// un navegador que lo permita; si no, en una pestaña normal.
-func openWindow(url string) {
-	args := []string{"--app=" + url, "--window-size=460,760"}
+// openWindow abre la interfaz como ventana propia (sin barra de direcciones) si hay un
+// navegador que lo permita; si no, en una pestaña normal.
+//
+// La dirección lleva la clave de la API local, así que NO se pasa como argumento del
+// navegador: los argumentos de un proceso los ve cualquier usuario del equipo (ps). Se
+// escribe en una página que solo puede leer este usuario y que redirige; al navegador
+// se le pasa la ruta de esa página, que se borra a los pocos segundos.
+func openWindow(dir, url string) error {
+	// En la carpeta personal, no en ~/.config: los navegadores instalados como snap o
+	// flatpak (el Firefox de Ubuntu) no pueden leer carpetas ocultas. El archivo nace con
+	// permisos 0600 y vive unos segundos.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = dir
+	}
+	f, err := os.CreateTemp(home, "NetSpider-abrir-*.html")
+	if err != nil {
+		return err
+	}
+	page := f.Name()
+	link, _ := json.Marshal(url)
+	fmt.Fprintf(f, "<!doctype html><meta charset=\"utf-8\"><title>NetSpider</title><script>location.replace(%s)</script>", link)
+	if err := f.Close(); err != nil { // CreateTemp ya lo crea con permisos 0600
+		return err
+	}
+	time.AfterFunc(20*time.Second, func() { os.Remove(page) })
+	target := "file://" + filepath.ToSlash(page)
+
+	args := []string{"--app=" + target, "--window-size=460,760"}
 	var candidates []string
 	switch runtime.GOOS {
 	case "darwin":
@@ -358,11 +391,12 @@ func openWindow(url string) {
 	for _, c := range candidates {
 		if path, err := exec.LookPath(c); err == nil {
 			if exec.Command(path, args...).Start() == nil {
-				return
+				return nil
 			}
 		}
 	}
-	openBrowser(url)
+	openBrowser(target)
+	return nil
 }
 
 func envOr(name, def string) string {

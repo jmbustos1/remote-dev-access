@@ -22,6 +22,9 @@ data class LogEntry(
  */
 object LogStore : LogListener {
     private const val MAX = 2000
+
+    /** Si este proceso ya se registró para recibir los logs del núcleo (ver MainActivity). */
+    @Volatile var attached = false
     const val STAGE_APP = "app"
 
     private val _entries = MutableStateFlow<List<LogEntry>>(emptyList())

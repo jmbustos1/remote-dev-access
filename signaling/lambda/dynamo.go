@@ -109,7 +109,9 @@ func (d *dynamoStore) del(ctx context.Context, pk string) error {
 func (d *dynamoStore) scan(ctx context.Context, prefix string) ([]item, error) {
 	var out []item
 	p := dynamodb.NewScanPaginator(d.db, &dynamodb.ScanInput{
-		TableName:                 &d.table,
+		TableName:      &d.table,
+		ConsistentRead: aws.Bool(true), // que no se escape una fila recién escrita
+
 		FilterExpression:          aws.String("begins_with(pk, :p)"),
 		ExpressionAttributeValues: item{":p": s(prefix)},
 	})
@@ -130,7 +132,8 @@ func deviceOf(it item) signaling.Device {
 	acct, name := signaling.SplitID(id)
 	return signaling.Device{
 		Name: name, Account: acct, Kind: str(it, "kind"), TokenHash: str(it, "token_hash"),
-		PubKey: str(it, "pubkey"), Revoked: boolean(it, "revoked"), Created: num(it, "created"), LastSeen: num(it, "last_seen"),
+		PubKey: str(it, "pubkey"), Revoked: boolean(it, "revoked"),
+		Created: num(it, "created"), LastSeen: num(it, "last_seen"),
 	}
 }
 
@@ -190,9 +193,9 @@ func (d *dynamoStore) AccountDevices(ctx context.Context, acct string) ([]signal
 // PutDevice crea o actualiza un dispositivo sin tocar su conexión en curso.
 func (d *dynamoStore) PutDevice(ctx context.Context, dev signaling.Device, ifNew bool) error {
 	in := &dynamodb.UpdateItemInput{
-		TableName:                &d.table,
-		Key:                      key("dev#" + dev.ID()),
-		UpdateExpression:         aws.String("SET kind = :k, pubkey = :p, account = :a, #n = :n, revoked = :r, created = if_not_exists(created, :c)"),
+		TableName: &d.table, Key: key("dev#" + dev.ID()),
+		// REMOVE removed, expira: restos de una versión anterior que marcaba los equipos quitados.
+		UpdateExpression:         aws.String("SET kind = :k, pubkey = :p, account = :a, #n = :n, revoked = :r, created = if_not_exists(created, :c) REMOVE removed, expira"),
 		ExpressionAttributeNames: map[string]string{"#n": "name"},
 		ExpressionAttributeValues: item{
 			":k": s(dev.Kind), ":p": s(dev.PubKey), ":a": s(dev.Account), ":n": s(dev.Name), ":r": b(dev.Revoked), ":c": n(dev.Created),
@@ -208,11 +211,48 @@ func (d *dynamoStore) PutDevice(ctx context.Context, dev signaling.Device, ifNew
 	return err
 }
 
+// Llaves revocadas: una fila por cuenta y huella ("rev#<cuenta>#<huella>"), con
+// vencimiento. Aparte de los dispositivos: no dependen de su nombre ni de que sigan listados.
+func (d *dynamoStore) RevokeKey(ctx context.Context, acct, fingerprint string, exp int64) error {
+	return d.put(ctx, item{"pk": s("rev#" + acct + "#" + fingerprint), "vence": n(exp), "expira": n(exp)}, false)
+}
+
+func (d *dynamoStore) UnrevokeKey(ctx context.Context, acct, fingerprint string) error {
+	return d.del(ctx, "rev#"+acct+"#"+fingerprint)
+}
+
+func (d *dynamoStore) KeyRevoked(ctx context.Context, acct, fingerprint string) (bool, error) {
+	it, err := d.get(ctx, "rev#"+acct+"#"+fingerprint, account.ErrNotFound)
+	if errors.Is(err, account.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return time.Now().Unix() <= num(it, "vence"), nil
+}
+
+func (d *dynamoStore) RevokedKeys(ctx context.Context, acct string) ([]string, error) {
+	prefix := "rev#" + acct + "#"
+	items, err := d.scan(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for _, it := range items {
+		if time.Now().Unix() <= num(it, "vence") { // el TTL de la tabla borra con retraso
+			out = append(out, strings.TrimPrefix(str(it, "pk"), prefix))
+		}
+	}
+	return out, nil
+}
+
+// DeleteDevice borra el registro primero (así no puede reconectarse) y después sus conexiones.
 func (d *dynamoStore) DeleteDevice(ctx context.Context, id string) error {
-	if err := d.DropConnections(ctx, id); err != nil {
+	if err := d.del(ctx, "dev#"+id); err != nil {
 		return err
 	}
-	return d.del(ctx, "dev#"+id)
+	return d.DropConnections(ctx, id)
 }
 
 // DropConnections olvida las conexiones de un dispositivo: su agente y sus clientes.
@@ -262,6 +302,10 @@ func (d *dynamoStore) Conn(ctx context.Context, connID string) (signaling.Conn, 
 		return signaling.Conn{}, err
 	}
 	c := signaling.Conn{Device: str(it, "device"), Account: str(it, "account"), Addr: str(it, "addr"), Pending: boolean(it, "pending")}
+	if c.Device == "" {
+		// Una fila sin dispositivo no es una conexión autenticada (no debería existir).
+		return signaling.Conn{}, signaling.ErrNotFound
+	}
 	if c.Addr == "" { // conexión creada por una versión anterior de la Lambda
 		c.Addr = c.Device
 	}
@@ -276,24 +320,40 @@ func (d *dynamoStore) Activate(ctx context.Context, connID string) error {
 	if err != nil {
 		return err
 	}
+	// Con condición: si otra invocación borró la fila entre la lectura y esta escritura
+	// (p. ej. una prueba inválida en paralelo), UpdateItem la recrearía vacía, sin cuenta.
 	if _, err := d.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &d.table, Key: key("conn#" + connID),
 		UpdateExpression:          aws.String("SET pending = :f REMOVE nonce"),
+		ConditionExpression:       aws.String("attribute_exists(pk) AND attribute_exists(device)"),
 		ExpressionAttributeValues: item{":f": b(false)},
 	}); err != nil {
+		if isCond(err) {
+			return signaling.ErrNotFound
+		}
 		return err
 	}
 	if strings.Contains(c.Addr, "~") { // cliente: convive con el agente del mismo equipo
 		return d.put(ctx, item{"pk": s("eph#" + c.Addr), "conn": s(connID), "expira": n(time.Now().Add(connTTL).Unix())}, false)
 	}
 	// Agente: una conexión por dispositivo; la nueva reemplaza a la anterior.
-	_, err = d.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+	out, err := d.db.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName: &d.table, Key: key("dev#" + c.Addr),
 		UpdateExpression:          aws.String("SET conn = :c, last_seen = :t"),
 		ConditionExpression:       aws.String("attribute_exists(pk)"),
 		ExpressionAttributeValues: item{":c": s(connID), ":t": n(time.Now().Unix())},
+		ReturnValues:              types.ReturnValueUpdatedOld,
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	// La conexión que tenía antes ese equipo se olvida: su dueño (otro agente con la misma
+	// identidad, o el mismo antes de reconectar) recibe el corte en su próximo mensaje y
+	// vuelve a conectarse. Si no, seguía recibiendo "pong" sin que nadie pudiera alcanzarlo.
+	if old := str(out.Attributes, "conn"); old != "" && old != connID {
+		d.del(ctx, "conn#"+old)
+	}
+	return nil
 }
 
 func (d *dynamoStore) ClearConnection(ctx context.Context, connID string) (string, error) {
@@ -323,6 +383,20 @@ func (d *dynamoStore) ClearConnection(ctx context.Context, connID string) (strin
 	return c.Addr, err
 }
 
+func (d *dynamoStore) AccountConns(ctx context.Context, acct string) ([]string, error) {
+	items, err := d.scan(ctx, "conn#")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, it := range items {
+		if str(it, "account") == acct && str(it, "device") != "" && !boolean(it, "pending") {
+			out = append(out, strings.TrimPrefix(str(it, "pk"), "conn#"))
+		}
+	}
+	return out, nil
+}
+
 func (d *dynamoStore) ConnectionOf(ctx context.Context, addr string) (string, error) {
 	pk := "dev#" + addr
 	if strings.Contains(addr, "~") {
@@ -342,7 +416,7 @@ func (d *dynamoStore) ConnectionOf(ctx context.Context, addr string) (string, er
 
 func accountItem(a account.Account) item {
 	return item{"pk": s("acct#" + a.ID), "email": s(a.Email), "name": s(a.Name), "pass_hash": s(a.PassHash),
-		"verified": b(a.Verified), "created": n(a.Created)}
+		"verified": b(a.Verified), "created": n(a.Created), "epoch": n(a.Epoch)}
 }
 
 // CreateAccount escribe la cuenta y reserva su correo en una sola transacción.
@@ -365,7 +439,7 @@ func (d *dynamoStore) Account(ctx context.Context, id string) (account.Account, 
 		return account.Account{}, err
 	}
 	return account.Account{ID: id, Email: str(it, "email"), Name: str(it, "name"), PassHash: str(it, "pass_hash"),
-		Verified: boolean(it, "verified"), Created: num(it, "created")}, nil
+		Verified: boolean(it, "verified"), Created: num(it, "created"), Epoch: num(it, "epoch")}, nil
 }
 
 func (d *dynamoStore) AccountByEmail(ctx context.Context, email string) (account.Account, error) {
@@ -413,7 +487,7 @@ func (d *dynamoStore) PutEnrollment(ctx context.Context, e account.Enrollment) e
 	}
 	return d.put(ctx, item{
 		"pk": s("enroll#" + e.CodeHash), "user_code": s(e.UserCode), "name": s(e.Name), "kind": s(e.Kind),
-		"pubkey": s(e.PubKey), "state": s(e.State), "account": s(e.Account), "cert": s(e.Cert),
+		"pubkey": s(e.PubKey), "state": s(e.State), "account": s(e.Account), "cert": s(e.Cert), "owner": s(e.Owner),
 		"vence": n(e.Expires), "expira": ttl,
 	}, false)
 }
@@ -424,7 +498,7 @@ func (d *dynamoStore) Enrollment(ctx context.Context, codeHash string) (account.
 		return account.Enrollment{}, err
 	}
 	return account.Enrollment{CodeHash: codeHash, UserCode: str(it, "user_code"), Name: str(it, "name"), Kind: str(it, "kind"),
-		PubKey: str(it, "pubkey"), State: str(it, "state"), Account: str(it, "account"), Cert: str(it, "cert"), Expires: num(it, "vence")}, nil
+		PubKey: str(it, "pubkey"), State: str(it, "state"), Account: str(it, "account"), Cert: str(it, "cert"), Owner: str(it, "owner"), Expires: num(it, "vence")}, nil
 }
 
 func (d *dynamoStore) EnrollmentByUserCode(ctx context.Context, userCode string) (account.Enrollment, error) {

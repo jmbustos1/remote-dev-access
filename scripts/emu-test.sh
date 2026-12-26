@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
 # emu-test.sh — prueba la APK en un emulador Android sin tocar AWS ni el celular.
 #
-# Levanta un AVD en modo SOLO LECTURA (-read-only: nada de lo que pase queda
-# guardado en el AVD), una señalización local, un agente de prueba (pc-test, con
-# su propio authorized_keys y la sesión "rda-test" en su propio servidor de tmux: tmux -L rda-test), instala la APK y la
-# configura sola buscando los botones por su texto en la pantalla.
+# Levanta un AVD en modo SOLO LECTURA (-read-only: nada de lo que pase queda guardado en
+# el AVD) y un servidor local que hace de panel, API de cuentas y señalización
+# (`rda serve-local`). Crea una cuenta de prueba, inscribe el PC de prueba (pc-test, con la
+# sesión "rda-test" en su propio servidor de tmux: tmux -L rda-test), instala la APK, inicia
+# sesión en ella como un usuario y abre la terminal. Nadie copia tokens ni llaves.
 #
 # Uso:
-#   scripts/emu-test.sh up [apk]     todo lo anterior, hasta dejar la terminal abierta (heredado, con token)
-#   scripts/emu-test.sh up-cuenta [apk]  lo mismo con una cuenta: servidor local de cuentas, el PC y
-#                                    el teléfono inscritos y aprobados, terminal con certificado
+#   scripts/emu-test.sh up [apk]     todo lo anterior, hasta dejar la terminal abierta
 #   scripts/emu-test.sh shot [png]   captura de pantalla (por defecto $DIR/shot.png)
 #   scripts/emu-test.sh ui           textos visibles con sus coordenadas (centro x,y)
 #   scripts/emu-test.sh tap-text T   toca el elemento cuyo texto es T (el más bajo si hay varios)
@@ -23,6 +22,9 @@
 # MAKE_SPACE=1 desinstala apps de terceros del emulador si falta espacio (solo
 # tiene sentido porque el AVD corre en modo solo lectura).
 set -euo pipefail
+# Que la identidad real de este PC (si la terminal la tiene cargada) no se cuele en los
+# procesos de prueba: el agente y la CLI la tomarían y hablarían con producción.
+unset RDA_URL RDA_DEVICE RDA_TOKEN RDA_PORT RDA_API
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SDK=${ANDROID_HOME:-$HOME/Android/Sdk}
@@ -56,6 +58,9 @@ for m in re.finditer(r"<node [^>]*?text=\"([^\"]*)\"[^>]*?bounds=\"\[(\d+),(\d+)
 tap_text() {
   local want=$1 timeout=${2:-15} line
   for _ in $(seq "$timeout"); do
+    # El emulador recién arrancado a veces avisa que algo del sistema "no responde": esperar.
+    line=$(ui | awk '/ Wait$/ { print $1, $2 }' | head -1)
+    if [ -n "$line" ] && ui | grep -q "isn't responding"; then ADB shell input tap $line; sleep 2; continue; fi
     line=$(ui | awk -v t="$want" '{ x=$1; y=$2; $1=""; $2=""; sub(/^  /, ""); if ($0 == t) print x, y }' | sort -k2 -n | tail -1)
     if [ -n "$line" ]; then ADB shell input tap $line; sleep 0.7; return 0; fi
     sleep 1
@@ -123,7 +128,7 @@ api() {
 
 # Flujo con cuenta: nadie copia tokens ni llaves. Un servidor local hace de panel, API y
 # señalización; el PC de prueba y el teléfono se inscriben y el "dueño" (curl) los aprueba.
-cmd_up_account() {
+cmd_up() {
   local apk=${1:-$(ls -t "$ROOT"/bin/rda-*.apk 2>/dev/null | head -1)} code
   [ -f "$apk" ] || die "no hay APK: corre make apk"
   [ -x "$ROOT/bin/rda" ] && [ -x "$ROOT/bin/rda-agent" ] || die "faltan bin/rda y bin/rda-agent: corre make build"
@@ -137,7 +142,8 @@ cmd_up_account() {
     -web "$ROOT/web/app/out" > "$DIR/signal.log" 2>&1 &
   sleep 1
   api POST /api/auth/register '{"email":"prueba@example.com","name":"Prueba","password":"clave-de-prueba"}' >/dev/null
-  api POST /api/auth/verify "{\"token\":\"$(grep -o 'token=[0-9a-f]*' "$DIR/signal.log" | tail -1 | cut -d= -f2)\"}" >/dev/null
+  # El enlace de verificación pide la contraseña del registro y deja la sesión iniciada.
+  api POST /api/auth/verify "{\"token\":\"$(grep -o 'token=[0-9a-f]*' "$DIR/signal.log" | tail -1 | cut -d= -f2)\",\"password\":\"clave-de-prueba\"}" >/dev/null
   api GET /api/auth/me | grep -q prueba@example.com || die "no se pudo crear la cuenta de prueba (ver $DIR/signal.log)"
 
   RDA_HOME="$DIR/pc" "$ROOT/bin/rda" login -api "http://127.0.0.1:$SIG_PORT" -name pc-test -no-browser > "$DIR/login.log" 2>&1 &
@@ -155,77 +161,31 @@ cmd_up_account() {
   log "apuntando la app al servidor local"
   ADB shell am start -n "$PKG/$PKG.app.MainActivity" >/dev/null
   tap_text "Ajustes"
-  tap_text "Borrar"; sleep 0.5 # quita el servidor por defecto
-  tap_text "Servidor de la cuenta"; sleep 1.5
-  ADB shell input text "http://10.0.2.2:$SIG_PORT"; sleep 0.5
-  ADB shell input keyevent KEYCODE_BACK; sleep 0.5
-  ui | grep -q "http://10.0.2.2:$SIG_PORT" || die "no quedó escrito el servidor local en Ajustes (mira: scripts/emu-test.sh shot)"
+  # A veces el emulador se come la primera letra: comprobar y reintentar.
+  for _ in 1 2 3; do
+    tap_text "Borrar"; sleep 0.7 # quita lo que haya (el servidor por defecto, o un intento malo)
+    tap_text "Servidor de la cuenta"; sleep 2
+    ADB shell input text "http://10.0.2.2:$SIG_PORT"; sleep 0.7
+    ADB shell input keyevent KEYCODE_BACK; sleep 0.7
+    ui | grep -q " http://10.0.2.2:$SIG_PORT\$" && break
+  done
+  ui | grep -q " http://10.0.2.2:$SIG_PORT\$" || die "no quedó escrito el servidor local en Ajustes (mira: $0 shot)"
 
-  log "agregando el teléfono a la cuenta"
-  tap_text "PCs"
-  tap_text "Agregar este teléfono"
-  # La app abre el navegador para aprobar; aquí aprueba el "dueño" por la API y se vuelve a la app.
-  sleep 3
-  ADB shell am start -n "$PKG/$PKG.app.MainActivity" >/dev/null
-  wait_text " [A-Z0-9]{3}-[A-Z0-9]{3}$" 20
-  code=$(ui | grep -oE "[A-Z0-9]{3}-[A-Z0-9]{3}$" | head -1)
-  api GET "/api/enroll/lookup?code=$code" | grep -q '"kind":"phone"' || die "el código $code no es de un teléfono"
-  api POST /api/enroll/approve "{\"code\":\"$code\"}" >/dev/null
+  log "iniciando sesión en la app"
+  campo() { tap_text "$1"; sleep 1.5; ADB shell input text "$2"; sleep 0.5; ADB shell input keyevent KEYCODE_BACK; sleep 0.7; }
+  tap_text "Equipos"
+  campo "Correo" "prueba@example.com"
+  campo "Contraseña" "clave-de-prueba"
+  tap_text "Iniciar sesión"
 
   log "conectando y abriendo la terminal"
   wait_text "pc-test" 30
   tap_text "Conectar" 20
-  tap_text "Abrir terminal (tmux)" 40
+  tap_text "Abrir terminal" 40
   sleep 3
   cmd_size
   cmd_shot
-  log "listo: terminal abierta con la cuenta prueba@example.com (sin token ni llaves copiadas)."
-}
-
-cmd_up() {
-  local apk=${1:-$(ls -t "$ROOT"/bin/rda-*.apk 2>/dev/null | head -1)}
-  [ -f "$apk" ] || die "no hay APK: corre make apk"
-  [ -x "$ROOT/bin/rda" ] && [ -x "$ROOT/bin/rda-agent" ] || die "faltan bin/rda y bin/rda-agent: corre make build"
-
-  boot
-
-  log "señalización local :$SIG_PORT + agente pc-test"
-  stop_local
-  : > "$DIR/authorized_keys"
-  nohup "$ROOT/bin/rda" signal-local -listen ":$SIG_PORT" \
-    -device pc-test:pc:t1 -device cel-test:phone:t2 > "$DIR/signal.log" 2>&1 &
-  sleep 0.5
-  nohup "$ROOT/bin/rda-agent" -url "ws://127.0.0.1:$SIG_PORT" -device pc-test -token t1 -upnp=false \
-    -authorized-keys "$DIR/authorized_keys" -tmux rda-test -tmux-socket rda-test > "$DIR/agent.log" 2>&1 &
-
-  install_apk "$apk"
-
-  log "configurando la app"
-  ADB shell am start -n "$PKG/$PKG.app.MainActivity" >/dev/null
-  tap_text "Ajustes"
-  # Esperar el foco antes de escribir (si no, el texto se pierde) y cerrar el teclado
-  # después de cada campo: abierto, tapa el campo siguiente y el toque cae en una tecla.
-  campo() { tap_text "$1"; sleep 1.5; ADB shell input text "$2"; sleep 0.5; ADB shell input keyevent KEYCODE_BACK; sleep 0.7; }
-  campo "URL del API Gateway" "ws://10.0.2.2:$SIG_PORT"
-  campo "Nombre de este dispositivo" "cel-test"
-  campo "Token del dispositivo" "t2"
-  tap_text "Guardar"
-  ADB shell input swipe 540 1900 540 700 300; sleep 1 # la llave SSH queda más abajo de la pantalla
-  tap_text "Generar llave"
-  local key
-  key=$(ui | grep -oE "ssh-ed25519 [A-Za-z0-9+/=]+ rda@cel-test" | head -1)
-  [ -n "$key" ] || die "no encontré la llave pública en pantalla"
-  "$ROOT/bin/rda-agent" -authorized-keys "$DIR/authorized_keys" -authorize "$key" >&2
-
-  log "conectando y abriendo la terminal"
-  tap_text "PCs"
-  wait_text "pc-test" 20
-  tap_text "Conectar" 20
-  tap_text "Abrir terminal (tmux)" 40
-  sleep 3
-  cmd_size
-  cmd_shot
-  log "listo: terminal abierta. Toca el área negra para abrir el teclado en pantalla."
+  log "listo: terminal abierta con la cuenta prueba@example.com. Toca el área negra para abrir el teclado."
 }
 
 cmd_shot() {
@@ -249,7 +209,6 @@ cmd_down() {
 
 case ${1:-} in
   up) shift; cmd_up "$@" ;;
-  up-cuenta) shift; cmd_up_account "$@" ;;
   shot) shift; cmd_shot "$@" ;;
   ui) ui ;;
   tap-text) shift; tap_text "$*" ;;
